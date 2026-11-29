@@ -354,7 +354,7 @@ export function FinancialTrends({
       {(() => {
         const horizonTag = timeHorizon === '6m' ? (lang === 'ru' ? 'за 6 мес' : '6 mo') : timeHorizon === '12m' ? (lang === 'ru' ? 'за 12 мес' : '12 mo') : (lang === 'ru' ? 'всё время' : 'all');
         return (
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
             <div className="p-3 bg-[#0d1117] border border-[#30363d] rounded-xl flex flex-col justify-between">
               <span className="text-xs uppercase font-medium tracking-wider text-neutral-400">
                 {lang === 'ru' ? `Ср. доход / мес (${horizonTag})` : `Avg Income / mo (${horizonTag})`}
@@ -382,18 +382,6 @@ export function FinancialTrends({
               </span>
               <span className={`text-xs mt-0.5 font-medium ${avgSavingsRate < 0 ? 'text-rose-400' : 'text-neutral-400'}`}>
                 {lang === 'ru' ? 'Норма:' : 'Margin:'} {avgSavingsRate}%
-              </span>
-            </div>
-
-            <div className="p-3 bg-[#0d1117] border border-[#30363d] rounded-xl flex flex-col justify-between">
-              <span className="text-xs uppercase font-medium tracking-wider text-neutral-400">
-                {lang === 'ru' ? 'Капитал' : 'Capital'}
-              </span>
-              <span className="text-base sm:text-lg font-bold font-mono tracking-tight tabular-nums mt-1 text-emerald-400">
-                {formatMoney(netWorth, currency, lang)}
-              </span>
-              <span className="text-xs text-neutral-400 mt-0.5">
-                {lang === 'ru' ? 'настоящие деньги' : 'real funds available'}
               </span>
             </div>
           </div>

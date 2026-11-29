@@ -1,6 +1,6 @@
 export const translations = {
   en: {
-    nav_overview: "Overview",
+    nav_overview: "Summary",
     nav_accounts: "Accounts & Savings",
     nav_purchases: "Purchases",
     nav_payments: "Payments",
@@ -105,12 +105,12 @@ export const translations = {
     edit_purchase: "Edit Purchase",
     no_purchases: "No planned purchases.",
     capital_after_purchases: "Capital after purchases",
-    tab_dashboard: "Overview",
+    tab_dashboard: "Summary",
     tab_accounts: "Accounts",
     
     // Analytics & Periods
-    trends_title: "Financial Trends & Dynamics",
-    trends_subtitle: "Cash flow dynamics, net worth growth, monthly savings margin and category spend",
+    trends_title: "Financial Trends",
+    trends_subtitle: "Cash flow, capital and spending by category",
     trend_cashflow: "Income & Expenses",
     trend_net_worth: "Net Worth Growth",
     trend_savings: "Net Savings Margin",
@@ -264,7 +264,7 @@ export const translations = {
   },
 
   ru: {
-    nav_overview: "Обзор",
+    nav_overview: "Сводка",
     nav_accounts: "Счета и накопления",
     nav_purchases: "Траты",
     nav_payments: "Платежи",
@@ -369,12 +369,12 @@ export const translations = {
     edit_purchase: "Редактировать покупку",
     no_purchases: "Нет запланированных покупок.",
     capital_after_purchases: "Капитал после покупок",
-    tab_dashboard: "Обзор",
+    tab_dashboard: "Сводка",
     tab_accounts: "Счета",
     
     // Analytics & Periods
-    trends_title: "Тренды и аналитика динамики",
-    trends_subtitle: "Денежный поток, динамика чистого капитала, сальдо и структура трат",
+    trends_title: "Финансовая динамика",
+    trends_subtitle: "Денежный поток, капитал и расходы по категориям",
     trend_cashflow: "Доходы и расходы",
     trend_net_worth: "Динамика капитала",
     trend_savings: "Сальдо сбережений",
