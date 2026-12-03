@@ -2236,6 +2236,23 @@ function SmartPieChart({
   );
 }
 
+function formatMonthDuration(months: number, lang: string): string {
+  const count = Math.max(1, Math.ceil(months));
+  if (lang !== 'ru') return `${count} ${count === 1 ? 'month' : 'months'}`;
+
+  const finalTwoDigits = count % 100;
+  const finalDigit = count % 10;
+  const unit = finalTwoDigits >= 11 && finalTwoDigits <= 14
+    ? 'месяцев'
+    : finalDigit === 1
+      ? 'месяц'
+      : finalDigit >= 2 && finalDigit <= 4
+        ? 'месяца'
+        : 'месяцев';
+
+  return `${count} ${unit}`;
+}
+
 function AnalyticsManager({ 
   accounts, 
   payments, 
@@ -2261,7 +2278,7 @@ function AnalyticsManager({
 
   // Period State
   const now = new Date();
-  const [periodType, setPeriodType] = useState<OverviewPeriod>('month');
+  const [periodType, setPeriodType] = useState<OverviewPeriod>('12_months');
   const [selectedYear, setSelectedYear] = useState<number>(now.getFullYear());
   const [selectedMonth, setSelectedMonth] = useState<number>(now.getMonth()); // 0-indexed (0 = Jan, 11 = Dec)
   const [showMonthDropdown, setShowMonthDropdown] = useState(false);
@@ -2367,12 +2384,56 @@ function AnalyticsManager({
   const totalActualIncomePeriod = periodIncomes.reduce((sum: number, tx: any) => sum + tx.amount, 0);
 
   const currentMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-  const currentMonthExpenses = (transactions || []).reduce((sum: number, tx: any) => {
+  const currentMonthLabel = currentMonthStart.toLocaleString(lang === 'ru' ? 'ru-RU' : 'en-US', { month: 'long', year: 'numeric' });
+  const currentMonthExpenseTransactions = (transactions || []).filter((tx: any) => {
     const transactionDate = new Date(tx.date);
-    return tx.type === 'expense' && transactionDate >= currentMonthStart && transactionDate <= now
+    return tx.type === 'expense' && transactionDate >= currentMonthStart && transactionDate <= now;
+  });
+  const currentMonthExpenses = currentMonthExpenseTransactions.reduce((sum: number, tx: any) => sum + tx.amount, 0);
+  const currentMonthWeekdaySpending = Array.from({ length: 5 }, () => Array<number>(7).fill(0));
+  const firstWeekdayOffset = (currentMonthStart.getDay() + 6) % 7;
+  currentMonthExpenseTransactions.forEach((tx: any) => {
+    const transactionDate = new Date(tx.date);
+    // Keep the requested five-row layout by folding a sixth calendar week into row five.
+    const weekIndex = Math.min(4, Math.floor((transactionDate.getDate() - 1 + firstWeekdayOffset) / 7));
+    const weekdayIndex = (transactionDate.getDay() + 6) % 7;
+    currentMonthWeekdaySpending[weekIndex][weekdayIndex] += tx.amount;
+  });
+  const currentMonthSpendingCells = currentMonthWeekdaySpending.reduce((cells, week) => cells.concat(week), [] as number[]);
+  const currentMonthSpendingMax = Math.max(...currentMonthSpendingCells);
+  const currentMonthSpendingMin = Math.min(...currentMonthSpendingCells);
+
+  const mandatoryExpenseCategoryIds = new Set([
+    'exp_rent',
+    'exp_supermarkets',
+    'exp_public_transport',
+    'exp_utilities',
+    'exp_health',
+    'exp_pharmacy',
+    'exp_doctors',
+    'exp_education'
+  ]);
+  const mandatoryExpenseCategoryNames = new Set([
+    'cat_rent',
+    'cat_supermarkets',
+    'cat_public_transport',
+    'cat_utilities',
+    'cat_health',
+    'cat_pharmacy',
+    'cat_doctors',
+    'cat_education'
+  ]);
+  const currentMonthMandatoryExpenses = currentMonthExpenseTransactions.reduce((sum: number, tx: any) => {
+    const category = (categories || []).find((item: any) => item.id === tx.categoryId);
+    return category && (mandatoryExpenseCategoryIds.has(category.id) || mandatoryExpenseCategoryNames.has(category.name))
       ? sum + tx.amount
       : sum;
   }, 0);
+  const currentMonthDiscretionaryExpenses = Math.max(0, currentMonthExpenses - currentMonthMandatoryExpenses);
+  const currentMonthMandatoryPercentage = currentMonthExpenses > 0
+    ? Math.round(currentMonthMandatoryExpenses / currentMonthExpenses * 100)
+    : 0;
+  const currentMonthDiscretionaryPercentage = 100 - currentMonthMandatoryPercentage;
 
   const recentMonthsStart = new Date(now.getFullYear(), now.getMonth() - 2, 1);
   const recentTransactions = (transactions || []).filter((tx: any) => {
@@ -2416,7 +2477,9 @@ function AnalyticsManager({
     name: g.name,
     value: g.monthlyContribution || 0,
     target: g.targetAmount || 0,
-    saved: g.savedAmount || 0
+    saved: g.savedAmount || 0,
+    createdAt: g.createdAt,
+    startingSavedAmount: g.startingSavedAmount
   }));
 
   const totalGoalContributions = goalData.reduce((sum: number, g: any) => sum + g.value, 0);
@@ -2657,14 +2720,14 @@ function AnalyticsManager({
         </div>
       </div>
 
-      {(totalMonthlyPlannedObligations > 0 || totalMonthlyInterest > 0 || runwayMonthlyBurn > 0) && (
+      {(totalMonthlyPlannedObligations > 0 || totalMonthlyInterest > 0 || runwayMonthlyBurn > 0 || currentMonthExpenses > 0) && (
         <div className="flex flex-col gap-2.5">
           <div className="flex items-center justify-between px-1">
             <span className="text-sm font-semibold uppercase tracking-wider text-neutral-400">
               {lang === 'ru' ? 'Постоянные финансовые ориентиры' : 'Ongoing Financial Indicators'}
             </span>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
             {totalMonthlyPlannedObligations > 0 && (
               <div
                 onClick={() => setActiveTab?.('payments')}
@@ -2748,6 +2811,45 @@ function AnalyticsManager({
                       className="bg-emerald-500 h-full rounded-full transition-all"
                       style={{ width: `${Math.min(100, (financialRunwayMonths / 12) * 100)}%` }}
                     />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {currentMonthExpenses > 0 && (
+              <div className="flex flex-col p-4 bg-[#161b22] border border-[#30363d] rounded-2xl gap-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <span className="text-sm font-medium text-neutral-300">
+                      {lang === 'ru' ? 'Структура расходов' : 'Spending Structure'}
+                    </span>
+                    <p className="mt-0.5 text-xs text-neutral-500">{currentMonthLabel}</p>
+                  </div>
+                  <div className="p-1.5 rounded-lg bg-blue-500/10 text-blue-400 border border-blue-500/20">
+                    <PieChartIcon className="w-4 h-4" />
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-neutral-400">{lang === 'ru' ? 'Обязательные' : 'Essential'}</span>
+                    <span className="text-emerald-300 font-mono text-right">
+                      {currentMonthMandatoryPercentage}% · {formatMoney(currentMonthMandatoryExpenses, currency, lang)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-neutral-400">{lang === 'ru' ? 'Свободные' : 'Discretionary'}</span>
+                    <span className="text-blue-300 font-mono text-right">
+                      {currentMonthDiscretionaryPercentage}% · {formatMoney(currentMonthDiscretionaryExpenses, currency, lang)}
+                    </span>
+                  </div>
+                  <div
+                    className="flex h-2.5 w-full overflow-hidden rounded-full bg-[#0d1117]"
+                    role="img"
+                    aria-label={`${lang === 'ru' ? 'Обязательные расходы' : 'Essential expenses'} ${currentMonthMandatoryPercentage}%, ${lang === 'ru' ? 'свободные' : 'discretionary'} ${currentMonthDiscretionaryPercentage}%`}
+                  >
+                    <div className="h-full bg-emerald-500" style={{ width: `${currentMonthMandatoryPercentage}%` }} />
+                    <div className="h-full bg-blue-500" style={{ width: `${currentMonthDiscretionaryPercentage}%` }} />
                   </div>
                 </div>
               </div>
@@ -2876,7 +2978,7 @@ function AnalyticsManager({
       )}
 
       {/* 2. Financial Indicators */}
-      {(savingsRate !== null || expenseByCategory.length > 0 || incomeByCategory.length > 0) && (
+      {(savingsRate !== null || expenseByCategory.length > 0 || incomeByCategory.length > 0 || currentMonthExpenses > 0) && (
       <div className="flex flex-col gap-2.5">
         <div className="flex items-center justify-between px-1">
           <span className="text-xs font-semibold uppercase tracking-wider text-neutral-400">
@@ -2951,7 +3053,6 @@ function AnalyticsManager({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
               {expenseByCategory.length > 0 && <SmartPieChart
                 title={t('expenses_by_cat') || (lang === 'ru' ? 'Расходы по категориям' : 'Expenses by Category')}
-                subtitle={periodTitleLabel}
                 data={expenseByCategory}
                 totalAmount={totalActualExpensesPeriod}
                 currency={currency}
@@ -2966,7 +3067,6 @@ function AnalyticsManager({
 
               {incomeByCategory.length > 0 && <SmartPieChart
                 title={t('income_by_cat') || (lang === 'ru' ? 'Источники доходов' : 'Income Sources')}
-                subtitle={`${periodTitleLabel} • ${lang === 'ru' ? 'Зарплата, переводы, вклады' : 'Salary, transfers & yields'}`}
                 data={incomeByCategory}
                 totalAmount={totalEffectiveIncome}
                 currency={currency}
@@ -2978,6 +3078,72 @@ function AnalyticsManager({
               />}
             </div>
           )}
+
+          <section className="flex flex-col gap-3 p-4 sm:p-5 bg-[#161b22] border border-[#30363d] rounded-2xl">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-neutral-100">
+                  {lang === 'ru' ? 'Траты по дням недели' : 'Spending by Weekday'}
+                </h3>
+                <p className="mt-0.5 text-xs text-neutral-400">{currentMonthLabel}</p>
+              </div>
+            </div>
+
+            {currentMonthExpenses > 0 ? (
+              <>
+                <div className="grid w-full max-w-2xl grid-cols-[2.5rem_repeat(7,minmax(0,1fr))] gap-0.5 sm:gap-1">
+                  <span className="text-center text-[9px] text-neutral-500 sm:text-[10px]">
+                    {lang === 'ru' ? 'Нед.' : 'Wk'}
+                  </span>
+                  {(lang === 'ru' ? ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'] : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']).map(day => (
+                    <span key={day} className="text-center text-[10px] sm:text-xs font-medium text-neutral-400">{day}</span>
+                  ))}
+
+                  {currentMonthWeekdaySpending.map((week, weekIndex) => (
+                    <React.Fragment key={weekIndex}>
+                      <span className="flex items-center text-[10px] sm:text-xs text-neutral-500">
+                        {weekIndex + 1}
+                      </span>
+                      {week.map((amount, weekdayIndex) => {
+                        const intensity = currentMonthSpendingMax > 0 && amount > 0
+                          ? 0.18 + (amount / currentMonthSpendingMax) * 0.72
+                          : 0.04;
+                        const weekdayLabel = lang === 'ru'
+                          ? ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'][weekdayIndex]
+                          : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][weekdayIndex];
+                        const compactAmount = amount >= 1_000_000
+                          ? `${(amount / 1_000_000).toFixed(1)}${lang === 'ru' ? 'м' : 'm'}`
+                          : amount >= 1_000
+                            ? `${Math.round(amount / 1_000)}${lang === 'ru' ? 'к' : 'k'}`
+                            : Math.round(amount).toString();
+
+                        return (
+                          <div
+                            key={weekdayIndex}
+                            title={`${weekIndex + 1}${lang === 'ru' ? '-я неделя' : ' week'} • ${weekdayLabel}: ${formatMoney(amount, currency, lang)}`}
+                            className="flex h-7 min-w-0 items-center justify-center rounded-sm border border-[#30363d]/70 px-0.5 text-[9px] font-medium tabular-nums text-emerald-50 sm:h-10 sm:text-[11px]"
+                            style={{ backgroundColor: `rgba(16, 185, 129, ${intensity})` }}
+                          >
+                            {amount > 0 ? compactAmount : ''}
+                          </div>
+                        );
+                      })}
+                    </React.Fragment>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-[10px] text-neutral-400 sm:text-xs">
+                  <span>{lang === 'ru' ? 'Мин.' : 'Min'}: {formatMoney(currentMonthSpendingMin, currency, lang)}</span>
+                  <div className="h-2 w-24 rounded-full bg-gradient-to-r from-[#30363d] via-emerald-700 to-emerald-400" />
+                  <span>{lang === 'ru' ? 'Макс.' : 'Max'}: {formatMoney(currentMonthSpendingMax, currency, lang)}</span>
+                </div>
+              </>
+            ) : (
+              <p className="text-xs text-neutral-500">
+                {lang === 'ru' ? 'Нет расходов за текущий месяц' : 'No expenses this month'}
+              </p>
+            )}
+          </section>
 
         </div>
       </div>
@@ -3004,6 +3170,33 @@ function AnalyticsManager({
             <div className="flex flex-col gap-3.5 mt-1">
               {goalData.slice(0, 4).map((g, idx) => {
                 const pct = g.target > 0 ? Math.min(100, Math.round((g.saved / g.target) * 100)) : 0;
+                const goalCreatedAt = Date.parse(g.createdAt);
+                const elapsedMonths = Number.isFinite(goalCreatedAt)
+                  ? Math.max(0, (now.getTime() - goalCreatedAt) / (30.436875 * 24 * 60 * 60 * 1000))
+                  : 0;
+                const savedSinceStart = g.saved - (g.startingSavedAmount ?? g.saved);
+                const monthlySavingPace = elapsedMonths > 0 ? savedSinceStart / elapsedMonths : 0;
+                let forecastText: string;
+
+                if (g.target > 0 && g.saved >= g.target) {
+                  forecastText = lang === 'ru' ? 'Цель достигнута' : 'Goal reached';
+                } else if (savedSinceStart === 0) {
+                  forecastText = lang === 'ru' ? 'Нет накоплений по этой цели' : 'No savings toward this goal';
+                } else if (monthlySavingPace <= 0 || g.target <= 0) {
+                  forecastText = lang === 'ru' ? 'Темп накоплений недостаточен' : 'Savings pace is insufficient';
+                } else {
+                  const monthsToTarget = Math.max(0, (g.target - g.saved) / monthlySavingPace);
+                  const targetDate = new Date(now.getTime() + monthsToTarget * 30.436875 * 24 * 60 * 60 * 1000);
+                  const formattedDate = targetDate.toLocaleDateString(lang === 'ru' ? 'ru-RU' : 'en-US', {
+                    day: 'numeric',
+                    month: 'short',
+                    year: 'numeric'
+                  });
+                  forecastText = lang === 'ru'
+                    ? `При текущем темпе: ~${formatMonthDuration(monthsToTarget, lang)} (${formattedDate})`
+                    : `At current pace: ~${formatMonthDuration(monthsToTarget, lang)} (${formattedDate})`;
+                }
+
                 return (
                   <div key={idx} className="flex flex-col gap-1.5">
                     <div className="flex justify-between items-center text-xs">
@@ -3020,6 +3213,9 @@ function AnalyticsManager({
                         style={{ width: `${pct}%` }}
                       />
                     </div>
+                    <p className="text-[11px] text-neutral-500 leading-relaxed">
+                      {forecastText}
+                    </p>
                   </div>
                 );
               })}

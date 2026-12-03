@@ -30,6 +30,8 @@ export type Goal = {
   targetAmount: number;
   monthlyContribution: number;
   savedAmount: number;
+  createdAt?: string;
+  startingSavedAmount?: number;
 };
 
 export type Purchase = {

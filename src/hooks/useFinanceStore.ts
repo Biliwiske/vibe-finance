@@ -15,13 +15,34 @@ type FinanceSnapshot = {
   salary: number;
 };
 
+function migrateGoal(goal: Goal): Goal {
+  const createdAt = typeof goal.createdAt === 'string' && Number.isFinite(Date.parse(goal.createdAt))
+    ? goal.createdAt
+    : new Date().toISOString();
+  const startingSavedAmount = typeof goal.startingSavedAmount === 'number' && Number.isFinite(goal.startingSavedAmount)
+    ? goal.startingSavedAmount
+    : goal.savedAmount;
+
+  return { ...goal, createdAt, startingSavedAmount };
+}
+
+function needsGoalMigration(value: unknown): boolean {
+  const data = value && typeof value === 'object' ? value as Partial<FinanceSnapshot> : {};
+  return Array.isArray(data.goals) && data.goals.some(goal =>
+    typeof goal.createdAt !== 'string'
+    || !Number.isFinite(Date.parse(goal.createdAt))
+    || typeof goal.startingSavedAmount !== 'number'
+    || !Number.isFinite(goal.startingSavedAmount)
+  );
+}
+
 function normalizeFinanceSnapshot(value: unknown): FinanceSnapshot {
   const data = value && typeof value === 'object' ? value as Partial<FinanceSnapshot> : {};
   return {
     accounts: Array.isArray(data.accounts) ? data.accounts : [],
     transactions: Array.isArray(data.transactions) ? data.transactions : [],
     payments: Array.isArray(data.payments) ? data.payments : [],
-    goals: Array.isArray(data.goals) ? data.goals : [],
+    goals: Array.isArray(data.goals) ? data.goals.map(migrateGoal) : [],
     purchases: Array.isArray(data.purchases) ? data.purchases : [],
     categories: Array.isArray(data.categories) ? data.categories : defaultCategories,
     salary: typeof data.salary === 'number' && Number.isFinite(data.salary) ? data.salary : 0,
@@ -176,7 +197,7 @@ export function useFinanceStore(userId: string | null = null) {
 
   const [goals, setGoals] = useState<Goal[]>(() => {
     const saved = localStorage.getItem('vibe_goals');
-    return saved ? JSON.parse(saved) : [];
+    return saved ? (JSON.parse(saved) as Goal[]).map(migrateGoal) : [];
   });
 
   const [purchases, setPurchases] = useState<Purchase[]>(() => {
@@ -300,6 +321,7 @@ export function useFinanceStore(userId: string | null = null) {
       const localTimestamp = canUseLocalData
         ? localStorage.getItem(FINANCE_DATA_UPDATED_AT_KEY)
         : null;
+      const remoteNeedsGoalMigration = remoteRecord ? needsGoalMigration(remoteRecord.data) : false;
       const remoteSnapshot = remoteRecord ? normalizeFinanceSnapshot(remoteRecord.data) : null;
       const remoteTimestamp = remoteRecord?.updated_at || null;
       let resolvedSnapshot = localSnapshot;
@@ -315,7 +337,9 @@ export function useFinanceStore(userId: string | null = null) {
           : remoteSnapshot;
       }
 
-      lastSyncedSignatureRef.current = remoteSnapshot ? JSON.stringify(remoteSnapshot) : null;
+      lastSyncedSignatureRef.current = remoteSnapshot && !remoteNeedsGoalMigration
+        ? JSON.stringify(remoteSnapshot)
+        : null;
       localStorage.setItem(FINANCE_DATA_SYNC_USER_KEY, userId);
       applyFinanceSnapshot(
         resolvedSnapshot,
@@ -325,7 +349,7 @@ export function useFinanceStore(userId: string | null = null) {
         localStorage.setItem(FINANCE_DATA_UPDATED_AT_KEY, remoteTimestamp);
       }
       setSyncReady(true);
-      setSyncStatus(remoteIsLatest ? 'synced' : 'saving');
+      setSyncStatus(remoteIsLatest && !remoteNeedsGoalMigration ? 'synced' : 'saving');
 
       channel = supabase
         .channel(`finance_data:${userId}`)
@@ -345,10 +369,11 @@ export function useFinanceStore(userId: string | null = null) {
             const currentTimestamp = localStorage.getItem(FINANCE_DATA_UPDATED_AT_KEY);
             if (currentTimestamp && Date.parse(record.updated_at) <= Date.parse(currentTimestamp)) return;
 
+            const remoteNeedsGoalMigration = needsGoalMigration(record.data);
             const remoteData = normalizeFinanceSnapshot(record.data);
-            lastSyncedSignatureRef.current = JSON.stringify(remoteData);
+            lastSyncedSignatureRef.current = remoteNeedsGoalMigration ? null : JSON.stringify(remoteData);
             applyFinanceSnapshot(remoteData, record.updated_at);
-            setSyncStatus('synced');
+            setSyncStatus(remoteNeedsGoalMigration ? 'saving' : 'synced');
             setSyncError(null);
           },
         )
@@ -489,7 +514,7 @@ export function useFinanceStore(userId: string | null = null) {
   };
 
   const addGoal = (goal: Omit<Goal, 'id'>) => {
-    setGoals([...goals, { ...goal, id: crypto.randomUUID() }]);
+    setGoals([...goals, migrateGoal({ ...goal, id: crypto.randomUUID() })]);
   };
 
   const editGoal = (id: string, updatedGoal: Omit<Goal, 'id'>) => {
@@ -655,7 +680,7 @@ export function useFinanceStore(userId: string | null = null) {
     // 4. Goals
     if (payload.goals && payload.goals.length > 0) {
       if (mode === 'replace') {
-        nextGoals = payload.goals;
+        nextGoals = payload.goals.map(migrateGoal);
         stats.goals = payload.goals.length;
       } else {
         payload.goals.forEach(g => {
@@ -663,9 +688,9 @@ export function useFinanceStore(userId: string | null = null) {
             item.name.toLowerCase().trim() === g.name.toLowerCase().trim() || item.id === g.id
           );
           if (existingIdx >= 0) {
-            nextGoals[existingIdx] = { ...nextGoals[existingIdx], ...g, id: nextGoals[existingIdx].id };
+            nextGoals[existingIdx] = migrateGoal({ ...nextGoals[existingIdx], ...g, id: nextGoals[existingIdx].id });
           } else {
-            nextGoals.push({ ...g, id: g.id || crypto.randomUUID() });
+            nextGoals.push(migrateGoal({ ...g, id: g.id || crypto.randomUUID() }));
             stats.goals++;
           }
         });
