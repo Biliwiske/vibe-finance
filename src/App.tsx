@@ -2225,7 +2225,6 @@ function AnalyticsManager({
 
   // Detail dropdown states for primary cards
   const [isCapitalDetailOpen, setIsCapitalDetailOpen] = useState(false);
-  const [isIncomeDetailOpen, setIsIncomeDetailOpen] = useState(false);
 
   // Period State
   const now = new Date();
@@ -2318,6 +2317,28 @@ function AnalyticsManager({
   const totalActualIncomePeriod = periodIncomes.reduce((sum: number, tx: any) => sum + tx.amount, 0);
   const periodNetBalance = totalActualIncomePeriod - totalActualExpensesPeriod;
 
+  const currentMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  const currentMonthExpenses = (transactions || []).reduce((sum: number, tx: any) => {
+    const transactionDate = new Date(tx.date);
+    return tx.type === 'expense' && transactionDate >= currentMonthStart && transactionDate <= now
+      ? sum + tx.amount
+      : sum;
+  }, 0);
+
+  const recentMonthsStart = new Date(now.getFullYear(), now.getMonth() - 2, 1);
+  const recentTransactions = (transactions || []).filter((tx: any) => {
+    const transactionDate = new Date(tx.date);
+    return transactionDate >= recentMonthsStart && transactionDate <= now;
+  });
+  const recentMonthsWithData = new Set(recentTransactions.map((tx: any) => {
+    const transactionDate = new Date(tx.date);
+    return transactionDate.getFullYear() * 12 + transactionDate.getMonth();
+  })).size;
+  const recentIncomeTotal = recentTransactions
+    .filter((tx: any) => tx.type === 'income')
+    .reduce((sum: number, tx: any) => sum + tx.amount, 0);
+  const averageMonthlyIncome = Math.round(recentIncomeTotal / Math.max(1, Math.min(3, recentMonthsWithData)));
+
   // Monthly deposit interest
   const totalMonthlyInterest = accounts.reduce((sum: number, acc: any) => {
     if ((acc.type === 'deposit' || acc.type === 'savings') && acc.interestRate) {
@@ -2345,7 +2366,7 @@ function AnalyticsManager({
     value: g.monthlyContribution || 0,
     target: g.targetAmount || 0,
     saved: g.savedAmount || 0
-  })).filter((g: any) => g.value > 0 || g.saved > 0);
+  }));
 
   const totalGoalContributions = goalData.reduce((sum: number, g: any) => sum + g.value, 0);
 
@@ -2354,12 +2375,12 @@ function AnalyticsManager({
   const plannedMonthlyFreeCash = Math.max(0, totalMonthlySalaryIncome - totalMonthlyPlannedObligations - totalGoalContributions);
 
   // Period Days calculations
-  const daysInSelectedMonth = new Date(selectedYear, selectedMonth + 1, 0).getDate();
+  const daysInCurrentMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
   const currentDay = now.getDate();
-  const remainingDays = isCurrentMonthSelected ? Math.max(1, daysInSelectedMonth - currentDay) : daysInSelectedMonth;
+  const remainingDays = Math.max(1, daysInCurrentMonth - currentDay);
 
   // Dynamic Free Cash & Safe Spend for Current Month
-  const currentMonthSafeRemaining = Math.max(0, plannedMonthlyFreeCash - totalActualExpensesPeriod);
+  const currentMonthSafeRemaining = Math.max(0, plannedMonthlyFreeCash - currentMonthExpenses);
   const currentMonthDailySafeSpend = Math.round(currentMonthSafeRemaining / remainingDays);
 
   // Cashflow distribution percentages
@@ -2496,88 +2517,212 @@ function AnalyticsManager({
   return (
     <div className="flex flex-col gap-6 w-full">
       
-      {/* 1. Interactive Period & Month Toolbar */}
+      {/* Current metrics are independent of the selected analytics period. */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 sm:gap-4">
+        <DashboardCard
+          title={lang === 'ru' ? 'Капитал' : 'Capital'}
+          amount={netWorth}
+          currency={currency}
+          lang={lang}
+          icon={<Wallet className="w-4 h-4 text-emerald-400" />}
+          isClickable
+          onClick={() => setIsCapitalDetailOpen(!isCapitalDetailOpen)}
+          isDetailOpen={isCapitalDetailOpen}
+          detailsContent={
+            <div className="mt-3 pt-2.5 border-t border-[#30363d]/60 flex flex-col gap-1.5 text-xs">
+              <div className="flex items-center justify-between text-neutral-400">
+                <span>{lang === 'ru' ? 'Счета, вклады и наличные:' : 'Accounts, deposits & cash:'}</span>
+                <span className="font-mono font-semibold text-emerald-400">+{formatMoney(effectiveGrossAssets, currency, lang)}</span>
+              </div>
+              {effectiveTotalDebtsAndCredit > 0 && (
+                <div className="flex items-center justify-between text-neutral-400">
+                  <span>{lang === 'ru' ? 'Кредиты и карты (учитываются отдельно):' : 'Credit & debts (tracked separately):'}</span>
+                  <span className="font-mono text-neutral-400">{formatMoney(effectiveTotalDebtsAndCredit, currency, lang)}</span>
+                </div>
+              )}
+              {totalPurchasesAmount > 0 && (
+                <div className="flex items-center justify-between text-neutral-400">
+                  <span>{lang === 'ru' ? 'Запланированные покупки:' : 'Planned purchases:'}</span>
+                  <span className="font-mono text-amber-400">-{formatMoney(totalPurchasesAmount, currency, lang)}</span>
+                </div>
+              )}
+              {totalPurchasesAmount > 0 && (
+                <div className="flex items-center justify-between text-neutral-300 font-medium pt-1 border-t border-[#30363d]/40">
+                  <span>{lang === 'ru' ? 'Остаток после покупок:' : 'After purchases:'}</span>
+                  <span className="font-mono text-emerald-400 font-semibold">{formatMoney(effectiveCapitalAfterPurchases, currency, lang)}</span>
+                </div>
+              )}
+              <button
+                onClick={(e) => { e.stopPropagation(); setActiveTab?.('accounts'); }}
+                className="mt-1 text-[11px] text-neutral-300 hover:text-white font-medium flex items-center justify-center gap-1.5 py-1.5 bg-[#0d1117] rounded-lg border border-[#30363d] hover:border-neutral-500 transition-colors"
+              >
+                <span>{lang === 'ru' ? 'Управление счетами' : 'Manage accounts'}</span>
+                <ArrowRight className="w-3 h-3" />
+              </button>
+            </div>
+          }
+        />
+
+        <div className={`${tokens.components.card} p-4 sm:p-5 flex flex-col justify-between gap-2 min-w-0`}>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="shrink-0 text-blue-400 p-1.5 bg-[#0d1117] rounded-lg border border-[#30363d]/60">
+              <Briefcase className="w-4 h-4" />
+            </div>
+            <h3 className="font-semibold text-xs text-neutral-300 uppercase tracking-wider leading-snug">
+              {lang === 'ru' ? 'Среднемесячный доход (3 мес)' : 'Average monthly income (3 mo)'}
+            </h3>
+          </div>
+          <div className="mt-2">
+            <div className={`${tokens.typography.kpiPrimary} leading-tight whitespace-nowrap text-emerald-400`}>
+              +{formatMoney(averageMonthlyIncome, currency, lang)}<span className="text-sm text-neutral-400">/{lang === 'ru' ? 'мес' : 'mo'}</span>
+            </div>
+          </div>
+        </div>
+
+        <DashboardCard
+          title={lang === 'ru' ? 'Свободный остаток' : 'Free Cash'}
+          amount={currentMonthSafeRemaining}
+          currency={currency}
+          lang={lang}
+          icon={<TrendingUp className={`w-4 h-4 ${currentMonthSafeRemaining >= 0 ? 'text-emerald-400' : 'text-red-400'}`} />}
+          subtitle={lang === 'ru'
+            ? `Безопасно: ${formatMoney(currentMonthDailySafeSpend, currency, lang)}/день (${remainingDays} дн.)`
+            : `Safe spend: ${formatMoney(currentMonthDailySafeSpend, currency, lang)}/day (${remainingDays}d)`}
+          isHighlight
+          isNegative={currentMonthSafeRemaining < 0}
+        />
+      </div>
+
+      {(totalMonthlyPlannedObligations > 0 || totalMonthlyInterest > 0 || runwayMonthlyBurn > 0) && (
+        <div className="flex flex-col gap-2.5">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-xs font-semibold uppercase tracking-wider text-neutral-400">
+              {lang === 'ru' ? 'Постоянные финансовые ориентиры' : 'Ongoing Financial Indicators'}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            {totalMonthlyPlannedObligations > 0 && (
+              <div
+                onClick={() => setActiveTab?.('payments')}
+                className="flex flex-col p-4 bg-[#161b22] border border-[#30363d] rounded-2xl relative overflow-hidden group hover:border-red-500/40 cursor-pointer transition-all justify-between"
+              >
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-neutral-400">{t('obligations')}</span>
+                    <div className="p-1.5 rounded-lg bg-red-500/10 text-red-400 border border-red-500/20">
+                      <CalendarDays className="w-4 h-4" />
+                    </div>
+                  </div>
+                  <div className="mt-2">
+                    <span className="text-xl sm:text-2xl font-bold tracking-tight text-white font-mono">
+                      {formatMoney(totalMonthlyPlannedObligations, currency, lang)}
+                    </span>
+                  </div>
+                </div>
+                <div className="mt-2.5 pt-2 border-t border-[#30363d]/50 flex items-center justify-between text-[11px] text-neutral-500 group-hover:text-neutral-400">
+                  <span className="truncate">{paymentData.length} {lang === 'ru' ? 'регулярных платежей' : 'regular bills'}</span>
+                  <ArrowRight className="w-3 h-3 text-red-400 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
+                </div>
+              </div>
+            )}
+
+            {totalMonthlyInterest > 0 && (
+              <div
+                onClick={() => setActiveTab?.('accounts')}
+                className="flex flex-col p-4 bg-[#161b22] border border-[#30363d] rounded-2xl relative overflow-hidden group hover:border-teal-500/40 cursor-pointer transition-all justify-between"
+              >
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-neutral-400">
+                      {lang === 'ru' ? 'Пассивный доход' : 'Monthly Yield'}
+                    </span>
+                    <div className="p-1.5 rounded-lg bg-teal-500/10 text-teal-400 border border-teal-500/20">
+                      <PiggyBank className="w-4 h-4" />
+                    </div>
+                  </div>
+                  <div className="mt-2 flex items-baseline gap-1">
+                    <span className="text-xl sm:text-2xl font-bold tracking-tight text-teal-400 font-mono">
+                      +{formatMoney(Math.round(totalMonthlyInterest), currency, lang)}
+                    </span>
+                    <span className="text-[11px] text-neutral-400 font-medium">/ {lang === 'ru' ? 'мес' : 'mo'}</span>
+                  </div>
+                </div>
+                <div className="mt-2.5 pt-2 border-t border-[#30363d]/50 flex items-center justify-between text-[11px] text-neutral-500 group-hover:text-neutral-400">
+                  <span className="truncate">{lang === 'ru' ? 'По вкладам и счетам' : 'From deposits & savings'}</span>
+                  <ArrowRight className="w-3 h-3 text-teal-400 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
+                </div>
+              </div>
+            )}
+
+            {runwayMonthlyBurn > 0 && (
+              <div className="flex flex-col p-4 bg-[#161b22] border border-[#30363d] rounded-2xl relative overflow-hidden group hover:border-emerald-500/40 transition-all justify-between">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-neutral-400">{t('financial_runway')}</span>
+                    <div className="p-1.5 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                      <ShieldCheck className="w-4 h-4" />
+                    </div>
+                  </div>
+                  <div className="mt-2 flex items-baseline gap-1.5">
+                    <span className="text-xl sm:text-2xl font-bold tracking-tight text-white font-mono">
+                      {financialRunwayMonths >= 100 ? '99+' : financialRunwayMonths.toFixed(1)}
+                    </span>
+                    <span className="text-xs text-neutral-400 font-medium">{t('months')}</span>
+                  </div>
+                </div>
+                <div>
+                  <p className="text-[10px] text-neutral-500 mt-2 leading-relaxed">
+                    {formatMoney(liquidAssets, currency, lang)} {lang === 'ru' ? 'ликвидных' : 'liquid'}
+                  </p>
+                  <p className="text-[10px] text-neutral-500 leading-relaxed">
+                    {averageMonthlyRunwayExpense > 0
+                      ? `${lang === 'ru' ? 'Ср. расход:' : 'Avg. spend:'} ${formatMoney(runwayMonthlyBurn, currency, lang)}/${lang === 'ru' ? 'мес' : 'mo'}`
+                      : `${lang === 'ru' ? 'Платежи:' : 'Bills:'} ${formatMoney(runwayMonthlyBurn, currency, lang)}/${lang === 'ru' ? 'мес' : 'mo'}`}
+                  </p>
+                  <div className="mt-2 w-full bg-[#0d1117] h-1.5 rounded-full overflow-hidden">
+                    <div
+                      className="bg-emerald-500 h-full rounded-full transition-all"
+                      style={{ width: `${Math.min(100, (financialRunwayMonths / 12) * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="h-px bg-[#30363d]/70" />
+
+      {/* Period controls apply only to the analytics below. */}
       <div className="flex flex-col gap-3.5 p-4 sm:p-5 bg-[#161b22] border border-[#30363d] rounded-2xl shadow-sm">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          
-          {/* Quick Filter Presets */}
-          <div className="flex items-center gap-1.5 overflow-x-auto compact-scrollbar pb-1">
-            <button
-              onClick={() => { setPeriodType('month'); handleResetToCurrentMonth(); }}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${
-                periodType === 'month' && isCurrentMonthSelected
-                  ? 'bg-emerald-500 text-neutral-950 shadow-[0_0_12px_rgba(16,185,129,0.3)]'
-                  : 'bg-[#0d1117] border border-[#30363d] text-neutral-300 hover:text-white hover:border-neutral-500'
-              }`}
-            >
-              {lang === 'ru' ? 'Этот месяц' : 'This Month'}
-            </button>
 
-            <button
-              onClick={() => setPeriodType('prev_month')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${
-                periodType === 'prev_month'
-                  ? 'bg-emerald-500 text-neutral-950 shadow-[0_0_12px_rgba(16,185,129,0.3)]'
-                  : 'bg-[#0d1117] border border-[#30363d] text-neutral-300 hover:text-white hover:border-neutral-500'
-              }`}
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+            <label htmlFor="overview-period" className="text-xs font-medium text-neutral-400">
+              {lang === 'ru' ? 'Период аналитики' : 'Analytics period'}
+            </label>
+            <select
+              id="overview-period"
+              value={periodType}
+              onChange={event => {
+                const nextPeriod = event.target.value as typeof periodType;
+                if (nextPeriod === 'month') {
+                  handleResetToCurrentMonth();
+                } else {
+                  setPeriodType(nextPeriod);
+                }
+              }}
+              className="bg-[#0d1117] border border-[#30363d] rounded-xl px-3 py-2 text-xs font-semibold text-neutral-200 outline-none focus:border-emerald-500/50"
             >
-              {lang === 'ru' ? 'Прошлый месяц' : 'Prev Month'}
-            </button>
-
-            <button
-              onClick={() => setPeriodType('30_days')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${
-                periodType === '30_days'
-                  ? 'bg-emerald-500 text-neutral-950 shadow-[0_0_12px_rgba(16,185,129,0.3)]'
-                  : 'bg-[#0d1117] border border-[#30363d] text-neutral-300 hover:text-white hover:border-neutral-500'
-              }`}
-            >
-              30 {lang === 'ru' ? 'дней' : 'Days'}
-            </button>
-
-            <button
-              onClick={() => setPeriodType('90_days')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${
-                periodType === '90_days'
-                  ? 'bg-emerald-500 text-neutral-950 shadow-[0_0_12px_rgba(16,185,129,0.3)]'
-                  : 'bg-[#0d1117] border border-[#30363d] text-neutral-300 hover:text-white hover:border-neutral-500'
-              }`}
-            >
-              90 {lang === 'ru' ? 'дней' : 'Days'}
-            </button>
-
-            <button
-              onClick={() => setPeriodType('this_year')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${
-                periodType === 'this_year'
-                  ? 'bg-emerald-500 text-neutral-950 shadow-[0_0_12px_rgba(16,185,129,0.3)]'
-                  : 'bg-[#0d1117] border border-[#30363d] text-neutral-300 hover:text-white hover:border-neutral-500'
-              }`}
-            >
-              {lang === 'ru' ? 'Этот год' : 'This Year'}
-            </button>
-
-            <button
-              onClick={() => setPeriodType('all_time')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${
-                periodType === 'all_time'
-                  ? 'bg-emerald-500 text-neutral-950 shadow-[0_0_12px_rgba(16,185,129,0.3)]'
-                  : 'bg-[#0d1117] border border-[#30363d] text-neutral-300 hover:text-white hover:border-neutral-500'
-              }`}
-            >
-              {lang === 'ru' ? 'Всё время' : 'All Time'}
-            </button>
-
-            <button
-              onClick={() => setPeriodType('custom')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${
-                periodType === 'custom'
-                  ? 'bg-emerald-500 text-neutral-950 shadow-[0_0_12px_rgba(16,185,129,0.3)]'
-                  : 'bg-[#0d1117] border border-[#30363d] text-neutral-300 hover:text-white hover:border-neutral-500'
-              }`}
-            >
-              {lang === 'ru' ? 'Интервал' : 'Range'}
-            </button>
+              <option value="month">{lang === 'ru' ? 'Этот месяц' : 'This month'}</option>
+              <option value="prev_month">{lang === 'ru' ? 'Прошлый месяц' : 'Previous month'}</option>
+              <option value="30_days">{lang === 'ru' ? 'Последние 30 дней' : 'Last 30 days'}</option>
+              <option value="90_days">{lang === 'ru' ? 'Последние 90 дней' : 'Last 90 days'}</option>
+              <option value="this_year">{lang === 'ru' ? 'Этот год' : 'This year'}</option>
+              <option value="all_time">{lang === 'ru' ? 'Всё время' : 'All time'}</option>
+              <option value="custom">{lang === 'ru' ? 'Свой интервал' : 'Custom range'}</option>
+            </select>
           </div>
 
           {/* Month Stepper < Month Year > */}
@@ -2686,245 +2831,58 @@ function AnalyticsManager({
           </div>
         )}
 
-        {/* Period Summary Indicator */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#30363d]/60 text-xs">
-          <div className="flex items-center gap-2 text-neutral-400">
-            <span className="font-semibold text-neutral-200">{periodTitleLabel}</span>
-            <span>•</span>
-            <span>{filteredTxs.length} {lang === 'ru' ? 'операций' : 'operations'}</span>
-          </div>
-
-          <div className="flex items-center gap-4 font-mono">
-            <span className="text-emerald-400">
-              {lang === 'ru' ? 'Доходы:' : 'Income:'} <strong>+{formatMoney(totalActualIncomePeriod, currency, lang)}</strong>
-            </span>
-            <span className="text-red-400">
-              {lang === 'ru' ? 'Расходы:' : 'Expenses:'} <strong>-{formatMoney(totalActualExpensesPeriod, currency, lang)}</strong>
-            </span>
-            <span className={`font-bold ${periodNetBalance >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-              {lang === 'ru' ? 'Сальдо:' : 'Net:'} {periodNetBalance >= 0 ? '+' : ''}{formatMoney(periodNetBalance, currency, lang)}
-            </span>
-          </div>
-        </div>
       </div>
 
-      {/* Primary Dashboard Cards: Aligned with Selected Period */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 sm:gap-4 shrink-0">
-        {/* Card 1: Capital (Real Money Only) */}
-        <DashboardCard 
-          title={lang === 'ru' ? 'Капитал' : 'Capital'}
-          amount={netWorth} 
-          currency={currency} 
-          lang={lang} 
-          icon={<Wallet className="w-4 h-4 text-emerald-400" />} 
-          isClickable
-          onClick={() => setIsCapitalDetailOpen(!isCapitalDetailOpen)}
-          isDetailOpen={isCapitalDetailOpen}
-          detailsContent={
-            <div className="mt-3 pt-2.5 border-t border-[#30363d]/60 flex flex-col gap-1.5 text-xs">
-              <div className="flex items-center justify-between text-neutral-400">
-                <span>{lang === 'ru' ? 'Счета, вклады и наличные:' : 'Accounts, deposits & cash:'}</span>
-                <span className="font-mono font-semibold text-emerald-400">+{formatMoney(effectiveGrossAssets, currency, lang)}</span>
-              </div>
-              {effectiveTotalDebtsAndCredit > 0 && (
-                <div className="flex items-center justify-between text-neutral-400">
-                  <span>{lang === 'ru' ? 'Кредиты и карты (учитываются отдельно):' : 'Credit & debts (tracked separately):'}</span>
-                  <span className="font-mono text-neutral-400">
-                    {formatMoney(effectiveTotalDebtsAndCredit, currency, lang)}
-                  </span>
-                </div>
-              )}
-              {totalPurchasesAmount > 0 && (
-                <div className="flex items-center justify-between text-neutral-400">
-                  <span>{lang === 'ru' ? 'Запланированные покупки:' : 'Planned purchases:'}</span>
-                  <span className="font-mono text-amber-400">-{formatMoney(totalPurchasesAmount, currency, lang)}</span>
-                </div>
-              )}
-              {totalPurchasesAmount > 0 && (
-                <div className="flex items-center justify-between text-neutral-300 font-medium pt-1 border-t border-[#30363d]/40">
-                  <span>{lang === 'ru' ? 'Остаток после покупок:' : 'After purchases:'}</span>
-                  <span className="font-mono text-emerald-400 font-semibold">{formatMoney(effectiveCapitalAfterPurchases, currency, lang)}</span>
-                </div>
-              )}
-              <button 
-                onClick={(e) => { e.stopPropagation(); setActiveTab?.('accounts'); }}
-                className="mt-1 text-[11px] text-neutral-300 hover:text-white font-medium flex items-center justify-center gap-1.5 py-1.5 bg-[#0d1117] rounded-lg border border-[#30363d] hover:border-neutral-500 transition-colors"
-              >
-                <span>{lang === 'ru' ? 'Управление счетами' : 'Manage accounts'}</span>
-                <ArrowRight className="w-3 h-3" />
-              </button>
-            </div>
-          }
-        />
-
-        {/* Card 2: Period Income */}
-        <DashboardCard 
-          title={lang === 'ru' ? 'Доход за период' : 'Period Income'}
-          amount={totalActualIncomePeriod} 
-          currency={currency} 
-          lang={lang} 
-          icon={<Briefcase className="w-4 h-4 text-blue-400" />} 
-          subtitle={
-            periodIncomes.length > 0 
-              ? (lang === 'ru' 
-                  ? `${periodIncomes.length} ${periodIncomes.length === 1 ? 'операция' : 'операций'} дохода` 
-                  : `${periodIncomes.length} income operations`)
-              : (lang === 'ru' ? '0 операций дохода за период' : '0 income operations in period')
-          }
-          isClickable
-          onClick={() => setIsIncomeDetailOpen(!isIncomeDetailOpen)}
-          isDetailOpen={isIncomeDetailOpen}
-          detailsContent={
-            <div className="mt-3 pt-2.5 border-t border-[#30363d]/60 flex flex-col gap-1.5 text-xs">
-              <div className="flex items-center justify-between text-neutral-400">
-                <span>{lang === 'ru' ? 'Доход периода:' : 'Period income:'}</span>
-                <span className="font-mono font-bold text-emerald-400">+{formatMoney(totalActualIncomePeriod, currency, lang)}</span>
-              </div>
-              <div className="flex items-center justify-between text-neutral-400">
-                <span>{lang === 'ru' ? 'Операций поступления:' : 'Income transactions count:'}</span>
-                <span className="font-mono text-neutral-200">{periodIncomes.length}</span>
-              </div>
-              <div className="flex items-center justify-between text-neutral-400">
-                <span>{lang === 'ru' ? 'Базовый ориентир зарплаты:' : 'Baseline monthly salary:'}</span>
-                <span className="font-mono text-neutral-300">{formatMoney(salary, currency, lang)}/мес</span>
-              </div>
-              {totalMonthlyInterest > 0 && (
-                <div className="flex items-center justify-between text-neutral-400">
-                  <span>{lang === 'ru' ? 'Расчетные проценты по вкладам:' : 'Estimated deposit yield:'}</span>
-                  <span className="font-mono text-neutral-300">+{formatMoney(Math.round(totalMonthlyInterest), currency, lang)}/мес</span>
-                </div>
-              )}
-            </div>
-          }
-        />
-
-        {/* Card 3: Free Cash / Period Net */}
-        <DashboardCard 
-          title={isCurrentMonthSelected 
-            ? (lang === 'ru' ? 'Свободный остаток' : 'Free Cash') 
-            : (lang === 'ru' ? 'Сальдо за период' : 'Period Net')}
-          amount={isCurrentMonthSelected ? currentMonthSafeRemaining : periodNetBalance} 
-          currency={currency} 
-          lang={lang} 
-          icon={<TrendingUp className={`w-4 h-4 ${((isCurrentMonthSelected ? currentMonthSafeRemaining : periodNetBalance) >= 0) ? 'text-emerald-400' : 'text-red-400'}`} />} 
-          subtitle={
-            isCurrentMonthSelected
-              ? (lang === 'ru' 
-                  ? `Безопасно: ${formatMoney(currentMonthDailySafeSpend, currency, lang)}/день (${remainingDays} дн.)`
-                  : `Safe spend: ${formatMoney(currentMonthDailySafeSpend, currency, lang)}/day (${remainingDays}d)`)
-              : (lang === 'ru' 
-                  ? `Доходы: +${formatMoney(totalActualIncomePeriod, currency, lang)} · Расходы: -${formatMoney(totalActualExpensesPeriod, currency, lang)}`
-                  : `Income: +${formatMoney(totalActualIncomePeriod, currency, lang)} · Spend: -${formatMoney(totalActualExpensesPeriod, currency, lang)}`)
-          }
-          isHighlight 
-          isNegative={(isCurrentMonthSelected ? currentMonthSafeRemaining : periodNetBalance) < 0} 
-        />
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center gap-2 px-1 text-xs text-neutral-400">
+          <span className="font-semibold text-neutral-200">{periodTitleLabel}</span>
+          <span>•</span>
+          <span>{filteredTxs.length} {lang === 'ru' ? 'операций' : 'operations'}</span>
+        </div>
+        {filteredTxs.length > 0 ? (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <DashboardCard
+              title={lang === 'ru' ? 'Доходы за период' : 'Period income'}
+              amount={totalActualIncomePeriod}
+              currency={currency}
+              lang={lang}
+              icon={<ArrowUpCircle className="w-4 h-4 text-emerald-400" />}
+            />
+            <DashboardCard
+              title={lang === 'ru' ? 'Расходы за период' : 'Period expenses'}
+              amount={totalActualExpensesPeriod}
+              currency={currency}
+              lang={lang}
+              icon={<ArrowDownCircle className="w-4 h-4 text-red-400" />}
+            />
+            <DashboardCard
+              title={lang === 'ru' ? 'Сальдо за период' : 'Period net'}
+              amount={periodNetBalance}
+              currency={currency}
+              lang={lang}
+              icon={<TrendingUp className={`w-4 h-4 ${periodNetBalance >= 0 ? 'text-emerald-400' : 'text-red-400'}`} />}
+              isHighlight
+              isNegative={periodNetBalance < 0}
+            />
+          </div>
+        ) : (
+          <p className="rounded-xl border border-[#30363d]/60 bg-[#161b22] px-4 py-3 text-sm text-neutral-400">
+            {lang === 'ru' ? 'Нет операций за период' : 'No transactions for this period'}
+          </p>
+        )}
       </div>
 
       {/* 2. Financial Indicators */}
+      {savingsRate !== null && (
       <div className="flex flex-col gap-2.5">
         <div className="flex items-center justify-between px-1">
           <span className="text-xs font-semibold uppercase tracking-wider text-neutral-400">
-            {lang === 'ru' ? 'Финансовые ориентиры' : 'Financial Indicators'}
+            {lang === 'ru' ? 'Аналитика периода' : 'Period Analytics'}
           </span>
         </div>
 
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-          {/* Secondary 1: Monthly Obligations */}
-          <div 
-            onClick={() => setActiveTab?.('payments')}
-            className="flex flex-col p-4 bg-[#161b22] border border-[#30363d] rounded-2xl relative overflow-hidden group hover:border-red-500/40 cursor-pointer transition-all justify-between"
-          >
-            <div>
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-neutral-400">{t('obligations')}</span>
-                <div className="p-1.5 rounded-lg bg-red-500/10 text-red-400 border border-red-500/20">
-                  <CalendarDays className="w-4 h-4" />
-                </div>
-              </div>
-              <div className="mt-2">
-                <span className="text-xl sm:text-2xl font-bold tracking-tight text-white font-mono">
-                  {formatMoney(totalMonthlyPlannedObligations, currency, lang)}
-                </span>
-              </div>
-            </div>
-            <div className="mt-2.5 pt-2 border-t border-[#30363d]/50 flex items-center justify-between text-[11px] text-neutral-500 group-hover:text-neutral-400">
-              <span className="truncate">{paymentData.length} {lang === 'ru' ? 'регулярных платежей' : 'regular bills'}</span>
-              <ArrowRight className="w-3 h-3 text-red-400 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
-            </div>
-          </div>
-
-          {/* Secondary 2: Passive Income from Deposits/Savings */}
-          <div 
-            onClick={() => setActiveTab?.('accounts')}
-            className="flex flex-col p-4 bg-[#161b22] border border-[#30363d] rounded-2xl relative overflow-hidden group hover:border-teal-500/40 cursor-pointer transition-all justify-between"
-          >
-            <div>
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-neutral-400">
-                  {lang === 'ru' ? 'Пассивный доход' : 'Monthly Yield'}
-                </span>
-                <div className="p-1.5 rounded-lg bg-teal-500/10 text-teal-400 border border-teal-500/20">
-                  <PiggyBank className="w-4 h-4" />
-                </div>
-              </div>
-              <div className="mt-2 flex items-baseline gap-1">
-                <span className="text-xl sm:text-2xl font-bold tracking-tight text-teal-400 font-mono">
-                  +{formatMoney(Math.round(totalMonthlyInterest), currency, lang)}
-                </span>
-                <span className="text-[11px] text-neutral-400 font-medium">/ {lang === 'ru' ? 'мес' : 'mo'}</span>
-              </div>
-            </div>
-            <div className="mt-2.5 pt-2 border-t border-[#30363d]/50 flex items-center justify-between text-[11px] text-neutral-500 group-hover:text-neutral-400">
-              <span className="truncate">
-                {totalMonthlyInterest > 0 
-                  ? (lang === 'ru' ? 'По вкладам и счетам' : 'From deposits & savings') 
-                  : (lang === 'ru' ? 'Нет доходных вкладов' : 'No interest accounts')}
-              </span>
-              <ArrowRight className="w-3 h-3 text-teal-400 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
-            </div>
-          </div>
-
-          {/* Secondary 3: Financial Runway */}
-          <div className="flex flex-col p-4 bg-[#161b22] border border-[#30363d] rounded-2xl relative overflow-hidden group hover:border-emerald-500/40 transition-all justify-between">
-            <div>
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-neutral-400">{t('financial_runway')}</span>
-                <div className="p-1.5 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                  <ShieldCheck className="w-4 h-4" />
-                </div>
-              </div>
-              <div className="mt-2 flex items-baseline gap-1.5">
-                <span className="text-xl sm:text-2xl font-bold tracking-tight text-white font-mono">
-                  {runwayMonthlyBurn > 0
-                    ? (financialRunwayMonths >= 100 ? '99+' : financialRunwayMonths.toFixed(1))
-                    : '—'}
-                </span>
-                <span className="text-xs text-neutral-400 font-medium">{t('months')}</span>
-              </div>
-            </div>
-            <div>
-              <p className="text-[10px] text-neutral-500 mt-2 leading-relaxed">
-                {formatMoney(liquidAssets, currency, lang)} {lang === 'ru' ? 'ликвидных' : 'liquid'}
-              </p>
-              <p className="text-[10px] text-neutral-500 leading-relaxed">
-                {averageMonthlyRunwayExpense > 0
-                  ? `${lang === 'ru' ? 'Ср. расход:' : 'Avg. spend:'} ${formatMoney(runwayMonthlyBurn, currency, lang)}/${lang === 'ru' ? 'мес' : 'mo'}`
-                  : runwayMonthlyBurn > 0
-                    ? `${lang === 'ru' ? 'Платежи:' : 'Bills:'} ${formatMoney(runwayMonthlyBurn, currency, lang)}/${lang === 'ru' ? 'мес' : 'mo'}`
-                    : (lang === 'ru' ? 'Нет данных о расходах' : 'No expense data')}
-              </p>
-              <div className="mt-2 w-full bg-[#0d1117] h-1.5 rounded-full overflow-hidden">
-                <div 
-                  className="bg-emerald-500 h-full rounded-full transition-all"
-                  style={{ width: `${Math.min(100, (financialRunwayMonths / 12) * 100)}%` }}
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Secondary 4: Savings Rate */}
-          <div className="flex flex-col p-4 bg-[#161b22] border border-[#30363d] rounded-2xl relative overflow-hidden group hover:border-blue-500/40 transition-all justify-between">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          {savingsRate !== null && <div className="flex flex-col p-4 bg-[#161b22] border border-[#30363d] rounded-2xl relative overflow-hidden group hover:border-blue-500/40 transition-all justify-between">
             <div>
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-neutral-400">{t('savings_rate')}</span>
@@ -2984,15 +2942,16 @@ function AnalyticsManager({
                 />
               </div>
             </div>
-          </div>
+          </div>}
 
         </div>
       </div>
+      )}
 
       {/* 3. Cashflow Summary and Trend */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
+      {(filteredTxs.length > 0 || trendData.length > 0) && <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
         {/* Col 1: Cashflow Allocation */}
-        <section className={`${tokens.components.card} p-5 flex flex-col justify-between`}>
+        {filteredTxs.length > 0 && <section className={`${tokens.components.card} p-5 flex flex-col justify-between`}>
           <div>
             <div className="flex items-center justify-between">
               <h3 className={tokens.typography.cardTitle}>{t('cashflow_dist')}</h3>
@@ -3042,10 +3001,10 @@ function AnalyticsManager({
               </div>
             </div>
           )}
-        </section>
+        </section>}
 
         {/* Col 2: Cashflow Trend Chart */}
-        <section className={`${tokens.components.card} p-5 flex flex-col justify-between`}>
+        {trendData.length > 0 && <section className={`${tokens.components.card} p-5 flex flex-col justify-between`}>
           <div className="flex items-center justify-between mb-1">
             <div>
               <h3 className={tokens.typography.cardTitle}>{lang === 'ru' ? 'Динамика сальдо' : 'Cashflow Dynamics'}</h3>
@@ -3056,8 +3015,7 @@ function AnalyticsManager({
             </div>
           </div>
           <div className="h-[175px] w-full mt-2">
-            {trendData.length > 0 ? (
-              <ResponsiveContainer width="100%" height="100%">
+            <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={trendData} margin={{ top: 5, right: 10, left: -15, bottom: 0 }}>
                   <defs>
                     <linearGradient id="miniColorInc" x1="0" y1="0" x2="0" y2="1">
@@ -3079,25 +3037,20 @@ function AnalyticsManager({
                   <Area type="monotone" dataKey="income" stroke="#10b981" fillOpacity={1} fill="url(#miniColorInc)" name={lang === 'ru' ? 'Доход' : 'Income'} />
                   <Area type="monotone" dataKey="expense" stroke="#f43f5e" fillOpacity={1} fill="url(#miniColorExp)" name={lang === 'ru' ? 'Расход' : 'Expense'} />
                 </AreaChart>
-              </ResponsiveContainer>
-            ) : (
-              <div className="h-full flex items-center justify-center text-xs text-neutral-400 italic">
-                {lang === 'ru' ? 'Недостаточно данных за период' : 'Not enough trend data'}
-              </div>
-            )}
+            </ResponsiveContainer>
           </div>
-        </section>
+        </section>}
 
-      </div>
+      </div>}
 
       {/* 4. Goals Progress Summary */}
-      <div className="grid grid-cols-1 gap-4 sm:gap-6">
+      {goalData.length > 0 && <div className="grid grid-cols-1 gap-4 sm:gap-6">
         {/* Goals Progress Summary */}
         <section className={`${tokens.components.card} p-5 flex flex-col justify-between`}>
           <div className="flex items-center justify-between mb-3">
             <div>
               <h3 className={tokens.typography.cardTitle}>{t('goals_progress_summary')}</h3>
-              <p className={tokens.typography.secondary}>{goalData.length > 0 ? `${goalData.length} ${lang === 'ru' ? 'активных целей' : 'active goals'}` : (lang === 'ru' ? 'Целевые накопления' : 'Target savings')}</p>
+              <p className={tokens.typography.secondary}>{`${goalData.length} ${lang === 'ru' ? 'активных целей' : 'active goals'}`}</p>
             </div>
             <button 
               onClick={() => setActiveTab?.('purchases')}
@@ -3108,7 +3061,6 @@ function AnalyticsManager({
             </button>
           </div>
 
-          {goalData.length > 0 ? (
             <div className="flex flex-col gap-3.5 mt-1">
               {goalData.slice(0, 4).map((g, idx) => {
                 const pct = g.target > 0 ? Math.min(100, Math.round((g.saved / g.target) * 100)) : 0;
@@ -3132,27 +3084,14 @@ function AnalyticsManager({
                 );
               })}
             </div>
-          ) : (
-            <div className="flex flex-col items-center justify-center py-6 text-center text-neutral-400 gap-2">
-              <PiggyBank className="w-8 h-8 text-neutral-500" />
-              <p className="text-xs text-neutral-400">{lang === 'ru' ? 'У вас пока нет активных целей накопления' : 'No active financial goals yet'}</p>
-              <button 
-                onClick={() => setActiveTab?.('purchases')}
-                className="mt-1 px-3 py-1.5 bg-[#0d1117] border border-[#30363d] rounded-lg text-xs font-medium text-emerald-400 hover:text-emerald-300 hover:border-emerald-500/40 transition-colors flex items-center gap-1.5"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{lang === 'ru' ? 'Создать цель' : 'Add a goal'}</span>
-              </button>
-            </div>
-          )}
         </section>
-      </div>
+      </div>}
 
       {/* 5. Enhanced Smart Pie & Bar Charts for Expenses and Incomes */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
+      {(expenseByCategory.length > 0 || incomeByCategory.length > 0) && <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
         
         {/* Expenses by Category */}
-        <SmartPieChart 
+        {expenseByCategory.length > 0 && <SmartPieChart
           title={t('expenses_by_cat') || (lang === 'ru' ? 'Расходы по категориям' : 'Expenses by Category')}
           subtitle={periodTitleLabel}
           data={expenseByCategory}
@@ -3163,10 +3102,10 @@ function AnalyticsManager({
           emptyIcon={ShoppingBag}
           emptyMessage={lang === 'ru' ? `За период «${periodTitleLabel}» расходов не найдено.` : `No expenses found for ${periodTitleLabel}.`}
           t={t}
-        />
+        />}
 
         {/* Income Structure */}
-        <SmartPieChart 
+        {incomeByCategory.length > 0 && <SmartPieChart
           title={t('income_by_cat') || (lang === 'ru' ? 'Источники доходов' : 'Income Sources')}
           subtitle={`${periodTitleLabel} • ${lang === 'ru' ? 'Зарплата, переводы, вклады' : 'Salary, transfers & yields'}`}
           data={incomeByCategory}
@@ -3177,9 +3116,9 @@ function AnalyticsManager({
           emptyIcon={Briefcase}
           emptyMessage={lang === 'ru' ? `За период «${periodTitleLabel}» доходов не найдено.` : `No income recorded for ${periodTitleLabel}.`}
           t={t}
-        />
+        />}
 
-      </div>
+      </div>}
 
       {/* 6. Comprehensive Financial Trends Suite */}
       <FinancialTrends 
