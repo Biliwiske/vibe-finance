@@ -35,6 +35,40 @@ import { Account, Transaction, Category } from './types';
 import { formatMoney } from './utils';
 
 export type TrendViewMode = 'cashflow' | 'net_worth' | 'savings' | 'categories' | 'daily_burn';
+export type OverviewPeriod = 'month' | 'previous_month' | '3_months' | '6_months' | '12_months' | 'all_time';
+
+function getNiceTicks(maxValue: number, minValue = 0, targetIntervals = 4): number[] {
+  const range = maxValue - minValue;
+  if (!Number.isFinite(range) || range <= 0) return [minValue, minValue + 1];
+
+  const roughStep = range / targetIntervals;
+  const magnitude = 10 ** Math.floor(Math.log10(roughStep));
+  const normalizedStep = roughStep / magnitude;
+  const niceMultiplier = normalizedStep <= 1 ? 1
+    : normalizedStep <= 2 ? 2
+      : normalizedStep <= 2.5 ? 2.5
+        : normalizedStep <= 5 ? 5
+          : 10;
+  const step = niceMultiplier * magnitude;
+  const minTick = Math.floor(minValue / step) * step;
+  const maxTick = Math.ceil(maxValue / step) * step;
+  const tickCount = Math.round((maxTick - minTick) / step);
+
+  return Array.from({ length: tickCount + 1 }, (_, index) =>
+    Number((minTick + index * step).toPrecision(12))
+  );
+}
+
+function formatCompactValue(value: number): string {
+  const absValue = Math.abs(value);
+  const compact = absValue >= 1_000_000
+    ? `${Number((value / 1_000_000).toFixed(1))}M`
+    : absValue >= 1_000
+      ? `${Number((value / 1_000).toFixed(1))}k`
+      : `${value}`;
+
+  return compact;
+}
 
 interface FinancialTrendsProps {
   accounts: Account[];
@@ -45,7 +79,8 @@ interface FinancialTrendsProps {
   totalDebts: number;
   netWorth: number;
   totalCreditDebt: number;
-  periodType: string;
+  periodType: OverviewPeriod;
+  onPeriodChange: (period: OverviewPeriod) => void;
   periodStartDate: Date;
   periodEndDate: Date;
   selectedMonth: number;
@@ -65,6 +100,7 @@ export function FinancialTrends({
   netWorth,
   totalCreditDebt,
   periodType,
+  onPeriodChange,
   periodStartDate,
   periodEndDate,
   selectedMonth,
@@ -74,15 +110,13 @@ export function FinancialTrends({
   lang
 }: FinancialTrendsProps) {
   const [trendView, setTrendView] = useState<TrendViewMode>('cashflow');
-  const [timeHorizon, setTimeHorizon] = useState<'6m' | '12m' | 'all'>(periodType === 'all_time' ? 'all' : '6m');
-
-  useEffect(() => {
-    if (periodType === 'all_time') {
-      setTimeHorizon('all');
-    }
-  }, [periodType]);
 
   const now = new Date();
+  const isSingleMonthPeriod = periodType === 'month' || periodType === 'previous_month';
+
+  useEffect(() => {
+    if (!isSingleMonthPeriod) setTrendView('cashflow');
+  }, [isSingleMonthPeriod]);
 
   // 1. Process Monthly Aggregations
   const { monthlyData, topCategoryNames } = useMemo(() => {
@@ -101,7 +135,7 @@ export function FinancialTrends({
 
     let sortedKeys: string[] = [];
 
-    if (timeHorizon === 'all') {
+    if (periodType === 'all_time') {
       // When "all time" is selected, only group and show months that actually have operations
       txs.forEach((tx) => {
         const d = new Date(tx.date);
@@ -149,14 +183,13 @@ export function FinancialTrends({
         sortedKeys = [curKey];
       }
     } else {
-      // Fixed sliding window for 6m or 12m
-      const monthsBack = timeHorizon === '6m' ? 6 : 12;
-      for (let i = monthsBack - 1; i >= 0; i--) {
-        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const lastMonth = new Date(periodEndDate.getFullYear(), periodEndDate.getMonth(), 1);
+      for (let d = new Date(periodStartDate.getFullYear(), periodStartDate.getMonth(), 1); d <= lastMonth; d.setMonth(d.getMonth() + 1)) {
+        const monthDate = new Date(d.getFullYear(), d.getMonth(), 1);
+        const key = `${monthDate.getFullYear()}-${String(monthDate.getMonth() + 1).padStart(2, '0')}`;
         map[key] = {
           monthKey: key,
-          date: d,
+          date: monthDate,
           income: 0,
           expense: 0,
           net: 0,
@@ -169,7 +202,8 @@ export function FinancialTrends({
       txs.forEach((tx) => {
         const d = new Date(tx.date);
         const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-        if (map[key]) {
+        const txTime = d.getTime();
+        if (map[key] && txTime >= periodStartDate.getTime() && txTime <= periodEndDate.getTime()) {
           if (tx.type === 'income') {
             map[key].income += tx.amount;
           } else if (tx.type === 'expense') {
@@ -181,7 +215,7 @@ export function FinancialTrends({
         }
       });
 
-      sortedKeys = Object.keys(map).sort().slice(-monthsBack);
+      sortedKeys = Object.keys(map).sort();
     }
 
     // Determine top 5 expense categories overall
@@ -206,12 +240,15 @@ export function FinancialTrends({
       const savingsRate = item.income > 0 ? Math.round((net / item.income) * 100) : (item.expense > 0 ? -100 : 0);
       
       const monthLabel = item.date.toLocaleString(lang === 'ru' ? 'ru-RU' : 'en-US', { month: 'short' });
+      const fullMonthLabel = item.date.toLocaleString(lang === 'ru' ? 'ru-RU' : 'en-US', { month: 'long' });
       const yearLabel = item.date.getFullYear().toString().slice(2);
       const displayLabel = `${monthLabel.charAt(0).toUpperCase() + monthLabel.slice(1)} '${yearLabel}`;
+      const tooltipLabel = `${fullMonthLabel.charAt(0).toUpperCase() + fullMonthLabel.slice(1)} '${yearLabel}`;
 
       const res: any = {
         key,
         name: displayLabel,
+        tooltipLabel,
         date: item.date,
         income: item.income,
         expense: item.expense,
@@ -244,7 +281,16 @@ export function FinancialTrends({
     const finalMonthlyData = withNetWorthReversed.reverse();
 
     return { monthlyData: finalMonthlyData, topCategoryNames: topCats };
-  }, [transactions, categories, timeHorizon, now, lang, t, netWorth]);
+  }, [transactions, categories, periodType, periodStartDate, periodEndDate, now, lang, t, netWorth]);
+
+  const cashflowMaxValue = monthlyData.reduce(
+    (max, month) => Math.max(max, month.income, month.expense),
+    0
+  );
+  const cashflowTicks = getNiceTicks(cashflowMaxValue);
+  const netWorthMaxValue = monthlyData.reduce((max, month) => Math.max(max, month.accumulatedCapital), 0);
+  const netWorthMinValue = monthlyData.reduce((min, month) => Math.min(min, month.accumulatedCapital), 0);
+  const netWorthTicks = getNiceTicks(netWorthMaxValue, netWorthMinValue);
 
   // 2. Daily Burn Data for active period
   const dailyBurnData = useMemo(() => {
@@ -253,7 +299,7 @@ export function FinancialTrends({
       return tx.type === 'expense' && d >= periodStartDate.getTime() && d <= periodEndDate.getTime();
     });
 
-    const isMonth = periodType === 'month';
+    const isMonth = isSingleMonthPeriod;
     const totalDays = isMonth ? new Date(selectedYear, selectedMonth + 1, 0).getDate() : 30;
     const currentDayLimit = (periodType === 'month' && selectedYear === now.getFullYear() && selectedMonth === now.getMonth())
       ? now.getDate()
@@ -286,7 +332,7 @@ export function FinancialTrends({
       });
     }
     return result;
-  }, [transactions, periodStartDate, periodEndDate, periodType, selectedMonth, selectedYear, now, lang]);
+  }, [transactions, periodStartDate, periodEndDate, periodType, isSingleMonthPeriod, selectedMonth, selectedYear, now, lang]);
 
   // High-level Averages & Stats
   const activeMonthsWithData = monthlyData.filter(m => m.income > 0 || m.expense > 0);
@@ -295,6 +341,12 @@ export function FinancialTrends({
   const avgMonthlyExpense = Math.round(monthlyData.reduce((s, m) => s + m.expense, 0) / dataCount);
   const avgNet = avgMonthlyIncome - avgMonthlyExpense;
   const avgSavingsRate = avgMonthlyIncome > 0 ? Math.round((avgNet / avgMonthlyIncome) * 100) : 0;
+  const periodOptions: Array<{ value: OverviewPeriod; labelRu: string; labelEn: string }> = [
+    { value: '3_months', labelRu: '3 мес', labelEn: '3 mo' },
+    { value: '6_months', labelRu: '6 мес', labelEn: '6 mo' },
+    { value: '12_months', labelRu: '12 мес', labelEn: '12 mo' },
+    { value: 'all_time', labelRu: 'Всё время', labelEn: 'All time' }
+  ];
 
   // Category Colors Palette
   const categoryPalette = ['#38bdf8', '#f43f5e', '#a855f7', '#fbbf24', '#34d399', '#94a3b8'];
@@ -319,40 +371,43 @@ export function FinancialTrends({
           </p>
         </div>
 
-        {/* Time Horizon Selector */}
-        <div className="flex items-center gap-2 self-start md:self-auto">
-          <div className="flex bg-[#0d1117] border border-[#30363d] rounded-xl p-0.5 text-xs font-medium">
-            <button
-              onClick={() => setTimeHorizon('6m')}
-              className={`px-3 py-1.5 rounded-lg transition-all ${
-                timeHorizon === '6m' ? 'bg-[#161b22] text-emerald-400 font-semibold shadow-sm' : 'text-neutral-400 hover:text-neutral-200'
-              }`}
-            >
-              {lang === 'ru' ? '6 мес' : '6 mo'}
-            </button>
-            <button
-              onClick={() => setTimeHorizon('12m')}
-              className={`px-3 py-1.5 rounded-lg transition-all ${
-                timeHorizon === '12m' ? 'bg-[#161b22] text-emerald-400 font-semibold shadow-sm' : 'text-neutral-400 hover:text-neutral-200'
-              }`}
-            >
-              {lang === 'ru' ? '12 мес' : '12 mo'}
-            </button>
-            <button
-              onClick={() => setTimeHorizon('all')}
-              className={`px-3 py-1.5 rounded-lg transition-all ${
-                timeHorizon === 'all' ? 'bg-[#161b22] text-emerald-400 font-semibold shadow-sm' : 'text-neutral-400 hover:text-neutral-200'
-              }`}
-            >
-              {lang === 'ru' ? 'Всё время' : 'All time'}
-            </button>
-          </div>
+        {/* Shared period selector for multi-month trends. */}
+        <div className="flex items-center gap-1 self-start md:self-auto overflow-x-auto compact-scrollbar max-w-full">
+          {periodOptions.map(option => {
+            const isSelected = periodType === option.value;
+
+            return (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => onPeriodChange(option.value)}
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
+                  isSelected
+                    ? 'bg-[#161b22] text-emerald-400 font-semibold shadow-sm'
+                    : 'text-neutral-400 hover:text-neutral-200'
+                }`}
+              >
+                {lang === 'ru' ? option.labelRu : option.labelEn}
+              </button>
+            );
+          })}
         </div>
       </div>
 
       {/* Metric KPI Pills */}
       {(() => {
-        const horizonTag = timeHorizon === '6m' ? (lang === 'ru' ? 'за 6 мес' : '6 mo') : timeHorizon === '12m' ? (lang === 'ru' ? 'за 12 мес' : '12 mo') : (lang === 'ru' ? 'всё время' : 'all');
+        const horizonTag = periodType === 'month'
+          ? (lang === 'ru' ? 'за месяц' : 'this month')
+          : periodType === 'previous_month'
+            ? (lang === 'ru' ? 'за прошлый месяц' : 'previous month')
+            : periodType === '3_months'
+              ? (lang === 'ru' ? 'за 3 мес' : '3 mo')
+              : periodType === '6_months'
+                ? (lang === 'ru' ? 'за 6 мес' : '6 mo')
+                : periodType === '12_months'
+                  ? (lang === 'ru' ? 'за 12 мес' : '12 mo')
+                  : (lang === 'ru' ? 'всё время' : 'all');
         return (
           <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
             <div className="p-3 bg-[#0d1117] border border-[#30363d] rounded-xl flex flex-col justify-between">
@@ -438,17 +493,19 @@ export function FinancialTrends({
           <span>{t('trend_categories') || (lang === 'ru' ? 'Тренды по категориям' : 'Category Spending')}</span>
         </button>
 
-        <button
-          onClick={() => setTrendView('daily_burn')}
-          className={`px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2 whitespace-nowrap transition-all ${
-            trendView === 'daily_burn'
-              ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold'
-              : 'text-neutral-400 hover:text-neutral-200 hover:bg-[#0d1117]'
-          }`}
-        >
-          <LineChartIcon className="w-3.5 h-3.5" />
-          <span>{t('trend_daily_burn') || (lang === 'ru' ? 'Дневной темп трат' : 'Daily Pace')}</span>
-        </button>
+        {isSingleMonthPeriod && (
+          <button
+            onClick={() => setTrendView('daily_burn')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2 whitespace-nowrap transition-all ${
+              trendView === 'daily_burn'
+                ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold'
+                : 'text-neutral-400 hover:text-neutral-200 hover:bg-[#0d1117]'
+            }`}
+          >
+            <LineChartIcon className="w-3.5 h-3.5" />
+            <span>{t('trend_daily_burn') || (lang === 'ru' ? 'Дневной темп трат' : 'Daily Pace')}</span>
+          </button>
+        )}
       </div>
 
       {/* Main Chart Rendering Container */}
@@ -459,40 +516,31 @@ export function FinancialTrends({
             <BarChart data={monthlyData} margin={{ top: 15, right: 15, left: 10, bottom: 5 }} barGap={4}>
               <CartesianGrid strokeDasharray="3 3" stroke="#30363d" vertical={false} />
               <XAxis dataKey="name" stroke="#9ca3af" fontSize={11} tickLine={false} axisLine={false} />
-              <YAxis 
-                stroke="#9ca3af" 
-                fontSize={11} 
-                tickLine={false} 
-                axisLine={false} 
-                tickFormatter={(val) => val >= 1000 ? `${(val/1000).toFixed(0)}k` : val} 
-                width={45}
+              <YAxis
+                domain={[cashflowTicks[0], cashflowTicks[cashflowTicks.length - 1]]}
+                ticks={cashflowTicks}
+                stroke="#9ca3af"
+                fontSize={11}
+                tickLine={false}
+                axisLine={false}
+                tickFormatter={formatCompactValue}
+                width={50}
               />
-              <Tooltip 
-                cursor={{ fill: '#30363d', opacity: 0.2 }}
-                content={({ active, payload, label }) => {
-                  if (active && payload && payload.length) {
-                    const dataObj = payload[0].payload;
-                    return (
-                      <div className="bg-[#161b22] border border-[#30363d] p-3.5 rounded-xl shadow-2xl z-50 text-xs font-mono">
-                        <p className="font-semibold text-neutral-200 mb-2 border-b border-[#30363d] pb-1 font-sans">{label}</p>
-                        <div className="flex items-center justify-between gap-4 mb-1">
-                          <span className="text-emerald-400 font-sans">{t('income')}:</span>
-                          <span className="font-semibold text-neutral-100">+{formatMoney(dataObj.income, currency, lang)}</span>
-                        </div>
-                        <div className="flex items-center justify-between gap-4 mb-1">
-                          <span className="text-red-400 font-sans">{t('expenses')}:</span>
-                          <span className="font-semibold text-neutral-100">-{formatMoney(dataObj.expense, currency, lang)}</span>
-                        </div>
-                        <div className="flex items-center justify-between gap-4 pt-1.5 border-t border-[#30363d]/60">
-                          <span className="text-neutral-400 font-sans">{lang === 'ru' ? 'Сальдо:' : 'Net Margin:'}</span>
-                          <span className={`font-bold ${dataObj.net >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                            {dataObj.net >= 0 ? '+' : ''}{formatMoney(dataObj.net, currency, lang)}
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  }
-                  return null;
+              <Tooltip
+                cursor={{ fill: '#30363d', opacity: 0.12 }}
+                animationDuration={0}
+                content={({ active, payload }) => {
+                  if (!active || !payload?.length) return null;
+                  const dataObj = payload[0].payload;
+
+                  return (
+                    <div className="max-w-[280px] rounded-lg border border-[#30363d] bg-[#161b22]/95 px-3 py-2 text-xs text-neutral-100 shadow-lg">
+                      <p>
+                        {dataObj.tooltipLabel} — {lang === 'ru' ? 'Доход' : 'Income'} {formatCompactValue(dataObj.income)}
+                        {' / '}{lang === 'ru' ? 'Расход' : 'Expense'} {formatCompactValue(dataObj.expense)}
+                      </p>
+                    </div>
+                  );
                 }}
               />
               <Legend wrapperStyle={{ fontSize: '11px', color: '#9ca3af', paddingTop: '10px' }} iconType="circle" />
@@ -514,13 +562,15 @@ export function FinancialTrends({
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke="#30363d" vertical={false} />
               <XAxis dataKey="name" stroke="#9ca3af" fontSize={11} tickLine={false} axisLine={false} />
-              <YAxis 
-                stroke="#9ca3af" 
-                fontSize={11} 
-                tickLine={false} 
-                axisLine={false} 
-                tickFormatter={(val) => val >= 1000 ? `${(val/1000).toFixed(0)}k` : val} 
-                width={45}
+              <YAxis
+                domain={[netWorthTicks[0], netWorthTicks[netWorthTicks.length - 1]]}
+                ticks={netWorthTicks}
+                stroke="#9ca3af"
+                fontSize={11}
+                tickLine={false}
+                axisLine={false}
+                tickFormatter={formatCompactValue}
+                width={50}
               />
               <Tooltip 
                 cursor={{ stroke: '#10b981', strokeWidth: 1, strokeDasharray: '3 3' }}
