@@ -66,8 +66,8 @@ function getProductTypeMeta(accType: AccountType | undefined, lang: string) {
     case 'savings':
       return {
         label: lang === 'ru' ? 'Накопительный' : 'Savings',
-        style: 'bg-blue-500/10 text-blue-300 border-blue-500/30',
-        rowStyle: 'bg-blue-500/10 hover:bg-blue-500/15 border-blue-500/25'
+        style: 'bg-teal-500/10 text-teal-300 border-teal-500/30',
+        rowStyle: 'bg-teal-500/10 hover:bg-teal-500/15 border-teal-500/25'
       };
     case 'deposit':
       return {
@@ -103,8 +103,8 @@ function getProductTypeMeta(accType: AccountType | undefined, lang: string) {
     default:
       return {
         label: lang === 'ru' ? 'Карта' : 'Card',
-        style: 'bg-sky-500/10 text-sky-300 border-sky-500/30',
-        rowStyle: 'bg-sky-500/10 hover:bg-sky-500/15 border-sky-500/25'
+        style: 'bg-blue-500/10 text-blue-300 border-blue-500/30',
+        rowStyle: 'bg-blue-500/10 hover:bg-blue-500/15 border-blue-500/25'
       };
   }
 }
@@ -2238,19 +2238,44 @@ function SmartPieChart({
 
 function formatMonthDuration(months: number, lang: string): string {
   const count = Math.max(1, Math.ceil(months));
-  if (lang !== 'ru') return `${count} ${count === 1 ? 'month' : 'months'}`;
+  if (count < 12) {
+    if (lang !== 'ru') return `${count} ${count === 1 ? 'month' : 'months'}`;
 
-  const finalTwoDigits = count % 100;
-  const finalDigit = count % 10;
-  const unit = finalTwoDigits >= 11 && finalTwoDigits <= 14
-    ? 'месяцев'
+    const finalTwoDigits = count % 100;
+    const finalDigit = count % 10;
+    const unit = finalTwoDigits >= 11 && finalTwoDigits <= 14
+      ? 'месяцев'
+      : finalDigit === 1
+        ? 'месяц'
+        : finalDigit >= 2 && finalDigit <= 4
+          ? 'месяца'
+          : 'месяцев';
+
+    return `${count} ${unit}`;
+  }
+
+  const years = Math.floor(count / 12);
+  const remainingMonths = count % 12;
+  if (lang !== 'ru') {
+    const yearText = `${years} ${years === 1 ? 'year' : 'years'}`;
+    return remainingMonths > 0
+      ? `${yearText} ${remainingMonths} ${remainingMonths === 1 ? 'month' : 'months'}`
+      : yearText;
+  }
+
+  const finalTwoDigits = years % 100;
+  const finalDigit = years % 10;
+  const yearUnit = finalTwoDigits >= 11 && finalTwoDigits <= 14
+    ? 'лет'
     : finalDigit === 1
-      ? 'месяц'
+      ? 'год'
       : finalDigit >= 2 && finalDigit <= 4
-        ? 'месяца'
-        : 'месяцев';
+        ? 'года'
+        : 'лет';
 
-  return `${count} ${unit}`;
+  return remainingMonths > 0
+    ? `${years} ${yearUnit} ${remainingMonths} мес`
+    : `${years} ${yearUnit}`;
 }
 
 function AnalyticsManager({ 
@@ -3199,15 +3224,15 @@ function AnalyticsManager({
 
                 return (
                   <div key={idx} className="flex flex-col gap-1.5">
-                    <div className="flex justify-between items-center text-xs">
-                      <span className="text-neutral-200 font-medium truncate max-w-[180px]">{g.name}</span>
-                      <div className="flex items-center gap-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="min-w-0 flex-1 truncate text-sm font-semibold text-neutral-100">{g.name}</span>
+                      <div className="flex shrink-0 items-center gap-1.5">
                         <span className="text-emerald-400 font-semibold font-mono">{formatMoney(g.saved, currency, lang)}</span>
                         <span className="text-neutral-400 font-mono">/ {formatMoney(g.target, currency, lang)}</span>
-                        <span className="text-xs text-neutral-400 font-bold ml-1 font-mono">({pct}%)</span>
+                        <span className="text-sm text-neutral-300 font-semibold ml-1 font-mono">{pct}%</span>
                       </div>
                     </div>
-                    <div className="w-full bg-[#0d1117] h-2 rounded-full overflow-hidden">
+                    <div className="w-full bg-[#0d1117] h-3 rounded-full overflow-hidden">
                       <div 
                         className="bg-emerald-500 h-full rounded-full transition-all"
                         style={{ width: `${pct}%` }}
@@ -3561,7 +3586,13 @@ function GoalManager({ goals, onAdd, onEdit, onRemove, t, currency, lang, freeCa
             const isReached = goal.savedAmount >= goal.targetAmount;
             const remaining = Math.max(0, goal.targetAmount - goal.savedAmount);
             const monthsToReach = goal.monthlyContribution > 0 ? Math.ceil(remaining / goal.monthlyContribution) : 0;
+            const timelineText = isReached
+              ? t('goal_reached')
+              : monthsToReach > 0
+                ? t('goal_reach').replace('{{months}}', formatMonthDuration(monthsToReach, lang))
+                : (lang === 'ru' ? 'Нет ежемесячного взноса' : 'No monthly contribution');
             const progress = Math.min(100, Math.max(0, (goal.savedAmount / goal.targetAmount) * 100));
+            const progressPercent = Math.round(progress);
 
             return (
                <motion.div 
@@ -3570,26 +3601,29 @@ function GoalManager({ goals, onAdd, onEdit, onRemove, t, currency, lang, freeCa
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.95 }}
                 key={goal.id} 
-                className="flex items-center justify-between py-2 px-3 border-b border-[#30363d]/50 hover:bg-[#30363d]/20 group transition-all cursor-pointer relative"
+                className="flex items-center justify-between gap-3 py-3 px-3 border-b border-[#30363d]/50 hover:bg-[#30363d]/20 group transition-all cursor-pointer relative"
                 onClick={() => startEditing(goal)}
               >
-                <div>
-                  <h4 className="font-medium text-sm text-neutral-200 leading-tight">
+                <div className="min-w-0 flex-1 pr-2">
+                  <h4 className="truncate text-base font-semibold text-neutral-100 leading-tight">
                     {goal.name}
                   </h4>
                   <div className="flex flex-col gap-1 mt-0.5">
                      <span className="text-[10px] text-neutral-500 leading-tight">
-                       {isReached ? t('goal_reached') : t('goal_reach').replace('{{months}}', monthsToReach.toString())}
+                       {timelineText}
                      </span>
                   </div>
                 </div>
                 
-                <div className="flex items-center gap-3">
-                  <div className="w-16 sm:w-24 h-1 bg-[#0d1117] rounded-full overflow-hidden shadow-inner hidden sm:block">
+                <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+                  <div className="w-16 sm:w-24 h-2 bg-[#0d1117] rounded-full overflow-hidden shadow-inner hidden sm:block">
                     <div className="h-full bg-emerald-500 transition-all duration-1000" style={{ width: `${progress}%` }} />
                   </div>
                   <span className="font-semibold text-sm text-neutral-300 tabular-nums">
                     {formatMoney(goal.savedAmount, currency, lang)}
+                  </span>
+                  <span className="text-xs font-semibold text-neutral-400 tabular-nums">
+                    {progressPercent}%
                   </span>
                   <button 
                     onClick={(e) => { e.stopPropagation(); startEditing(goal); }} 
@@ -3850,7 +3884,7 @@ function AccountForm({
     : '';
 
   // Real-time calculations for credit cards
-  const creditDebt = type === 'credit' ? Math.max(0, (numLimit || numBalance) - numBalance) : 0;
+  const creditDebt = type === 'credit' ? numBalance : 0;
   const creditUsagePct = numLimit > 0 ? Math.min(100, Math.round((creditDebt / numLimit) * 100)) : 0;
 
   // Real-time calculations for yields
@@ -3898,11 +3932,11 @@ function AccountForm({
               onClick={() => handleSelectType('checking')}
               className={`p-2.5 rounded-xl border flex flex-col items-center gap-1 transition-all text-xs font-medium ${
                 type === 'checking'
-                  ? 'bg-emerald-500/15 border-emerald-500/60 text-emerald-300 shadow-sm'
+                  ? 'bg-blue-500/15 border-blue-500/60 text-blue-300 shadow-sm'
                   : 'bg-[#0d1117] border-[#30363d] text-neutral-400 hover:border-neutral-500 hover:text-neutral-200'
               }`}
             >
-              <CreditCard className="w-4 h-4" />
+              <CreditCard className="w-4 h-4 text-blue-400" />
               <span>{lang === 'ru' ? 'Карта' : 'Card'}</span>
             </button>
 
@@ -3911,11 +3945,11 @@ function AccountForm({
               onClick={() => handleSelectType('savings')}
               className={`p-2.5 rounded-xl border flex flex-col items-center gap-1 transition-all text-xs font-medium ${
                 type === 'savings'
-                  ? 'bg-blue-500/15 border-blue-500/60 text-blue-300 shadow-sm'
+                  ? 'bg-teal-500/15 border-teal-500/60 text-teal-300 shadow-sm'
                   : 'bg-[#0d1117] border-[#30363d] text-neutral-400 hover:border-neutral-500 hover:text-neutral-200'
               }`}
             >
-              <PiggyBank className="w-4 h-4" />
+              <PiggyBank className="w-4 h-4 text-teal-400" />
               <span>{lang === 'ru' ? 'Накопительный' : 'Savings'}</span>
             </button>
 
@@ -3924,11 +3958,11 @@ function AccountForm({
               onClick={() => handleSelectType('deposit')}
               className={`p-2.5 rounded-xl border flex flex-col items-center gap-1 transition-all text-xs font-medium ${
                 type === 'deposit'
-                  ? 'bg-teal-500/15 border-teal-500/60 text-teal-300 shadow-sm'
+                  ? 'bg-green-500/15 border-green-500/60 text-green-300 shadow-sm'
                   : 'bg-[#0d1117] border-[#30363d] text-neutral-400 hover:border-neutral-500 hover:text-neutral-200'
               }`}
             >
-              <Landmark className="w-4 h-4" />
+              <Landmark className="w-4 h-4 text-green-400" />
               <span>{lang === 'ru' ? 'Вклад' : 'Deposit'}</span>
             </button>
 
@@ -3937,11 +3971,11 @@ function AccountForm({
               onClick={() => handleSelectType('cash')}
               className={`p-2.5 rounded-xl border flex flex-col items-center gap-1 transition-all text-xs font-medium ${
                 type === 'cash'
-                  ? 'bg-green-500/15 border-green-500/60 text-green-300 shadow-sm'
+                  ? 'bg-gray-500/15 border-gray-500/60 text-gray-300 shadow-sm'
                   : 'bg-[#0d1117] border-[#30363d] text-neutral-400 hover:border-neutral-500 hover:text-neutral-200'
               }`}
             >
-              <Banknote className="w-4 h-4" />
+              <Banknote className="w-4 h-4 text-gray-400" />
               <span>{lang === 'ru' ? 'Наличные' : 'Cash'}</span>
             </button>
           </div>
@@ -4032,27 +4066,31 @@ function AccountForm({
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-[11px] font-medium text-neutral-400 mb-1">
-                  {lang === 'ru' ? 'Доступный остаток' : 'Available Balance'}
+                  {lang === 'ru' ? 'Кредитный лимит' : 'Credit Limit'}
                 </label>
                 <input 
                   type="number" 
                   step="0.01"
-                  placeholder="0"
-                  value={balance} 
-                  onChange={e => setBalance(e.target.value)}
+                  min="0"
+                  required
+                  placeholder="100000"
+                  value={creditLimit}
+                  onChange={e => setCreditLimit(e.target.value)}
                   className="w-full bg-[#161b22] border border-[#30363d] rounded-xl px-3.5 py-2 outline-none focus:border-emerald-500/50 transition-colors placeholder:text-neutral-600 text-neutral-100 text-sm font-mono"
                 />
               </div>
               <div>
                 <label className="block text-[11px] font-medium text-neutral-400 mb-1">
-                  {lang === 'ru' ? 'Кредитный лимит (макс)' : 'Credit Limit (Max)'}
+                  {lang === 'ru' ? 'Текущий долг' : 'Current Debt'}
                 </label>
                 <input 
                   type="number" 
                   step="0.01"
-                  placeholder="100000"
-                  value={creditLimit} 
-                  onChange={e => setCreditLimit(e.target.value)}
+                  min="0"
+                  required
+                  placeholder="50000"
+                  value={balance}
+                  onChange={e => setBalance(e.target.value)}
                   className="w-full bg-[#161b22] border border-[#30363d] rounded-xl px-3.5 py-2 outline-none focus:border-emerald-500/50 transition-colors placeholder:text-neutral-600 text-neutral-100 text-sm font-mono"
                 />
               </div>
@@ -4358,6 +4396,7 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
   const [accountFormError, setAccountFormError] = useState('');
   const [bank, setBank] = useState<string>('none');
   const [groupingMode, setGroupingMode] = useState<'bank' | 'category'>('bank');
+  const [collapsedBankGroups, setCollapsedBankGroups] = useState<Record<string, boolean>>({});
 
   const startAdding = (defaultType: AccountType = 'checking') => {
     setEditingId('new');
@@ -4397,10 +4436,15 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
     setEditingId(acc.id);
     setAccountFormError('');
     setName(acc.name);
-    setBalance(acc.balance.toString());
+    const effectiveCreditLimit = acc.creditLimit || acc.balance;
+    setBalance(acc.type === 'credit'
+      ? Math.max(0, effectiveCreditLimit - acc.balance).toString()
+      : acc.balance.toString());
     setType(acc.type || 'checking');
     setInterestRate(acc.interestRate?.toString() || '');
-    setCreditLimit(acc.creditLimit?.toString() || '');
+    setCreditLimit(acc.type === 'credit'
+      ? effectiveCreditLimit.toString()
+      : acc.creditLimit?.toString() || '');
     setGracePeriodDays(acc.gracePeriodDays?.toString() || '');
     setGracePeriodEndDate(acc.gracePeriodEndDate || '');
     setOpenedAt(acc.openedAt || (acc.type === 'savings' ? getLocalDateInputValue() : ''));
@@ -4431,6 +4475,15 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
     
     const parsedRate = interestRate ? parseFloat(interestRate) : undefined;
     const parsedLimit = (type === 'credit' && creditLimit) ? parseFloat(creditLimit) : undefined;
+    if (type === 'credit' && (parsedLimit === undefined || !Number.isFinite(parsedLimit) || parsedLimit < 0)) {
+      setAccountFormError(lang === 'ru' ? 'Укажите корректный кредитный лимит.' : 'Enter a valid credit limit.');
+      return;
+    }
+    const parsedBalance = parseFloat(balance);
+    if (type === 'credit' && (!Number.isFinite(parsedBalance) || parsedBalance < 0)) {
+      setAccountFormError(lang === 'ru' ? 'Укажите корректный текущий долг.' : 'Enter a valid current debt.');
+      return;
+    }
     const parsedGrace = (type === 'credit' && gracePeriodDays) ? parseInt(gracePeriodDays, 10) : undefined;
     const parsedTerm = type === 'deposit' ? parseInt(depositTermValue, 10) : undefined;
     const parsedPayoutDay = payoutFrequency === 'monthly' && payoutDay
@@ -4444,7 +4497,9 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
 
     const accountData = { 
       name, 
-      balance: parseFloat(balance), 
+      balance: type === 'credit' && parsedLimit !== undefined
+        ? parsedLimit - parsedBalance
+        : parsedBalance,
       type, 
       interestRate: type !== 'cash' ? parsedRate : undefined,
       creditLimit: parsedLimit,
@@ -4538,7 +4593,10 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
   const creditCards = accounts.filter((a: Account) => a.type === 'credit');
   const debtAccounts = accounts.filter((a: Account) => a.type === 'debt');
   const totalCreditLimit = creditCards.reduce((sum: number, a: Account) => sum + (a.creditLimit || a.balance), 0);
-  const totalCreditAvailable = creditCards.reduce((sum: number, a: Account) => sum + a.balance, 0);
+  const totalCreditDebt = creditCards.reduce(
+    (sum: number, a: Account) => sum + Math.max(0, (a.creditLimit || a.balance) - a.balance),
+    0
+  );
   const totalDebts = debtAccounts.reduce((sum: number, a: Account) => sum + Math.abs(a.balance), 0);
 
   // Bank Logo Renderer matching screenshot branding
@@ -4587,7 +4645,7 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
     }
     if (bankId === 'cash') {
       return (
-        <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center text-green-400 bg-green-500/10 border border-green-500/30 shrink-0">
+        <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center text-gray-400 bg-gray-500/10 border border-gray-500/30 shrink-0">
           <Banknote className="w-4 h-4 sm:w-5 sm:h-5" />
         </div>
       );
@@ -4724,6 +4782,8 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
     const creditDebt = acc.type === 'credit'
       ? Math.max(0, (acc.creditLimit || acc.balance) - acc.balance)
       : 0;
+    const accountMainAmount = acc.type === 'credit' ? creditDebt : acc.balance;
+    const accountCreditLimit = acc.type === 'credit' ? (acc.creditLimit || acc.balance) : 0;
     const additionalAmount = parseFloat(calcAmount) || 0;
     const extraTermProfit = acc.type === 'deposit' && acc.depositTermValue && acc.depositTermUnit
       ? additionalAmount * ((acc.interestRate || 0) / 100) * (acc.depositTermUnit === 'months' ? acc.depositTermValue / 12 : acc.depositTermValue / 365)
@@ -4771,7 +4831,7 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
       <div 
         key={acc.id}
         onClick={() => startEditing(acc)}
-        className="flex items-start justify-between gap-3 px-3 sm:px-4 py-2.5 hover:bg-[#30363d]/25 transition-all cursor-pointer group"
+        className="flex items-start justify-between gap-3 px-3 sm:px-4 py-3 hover:bg-[#30363d]/25 transition-all cursor-pointer group"
       >
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <div className="flex min-w-0 items-center gap-2">
@@ -4811,8 +4871,8 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
                   🔒
                 </span>
               )}
-              <span className={`text-base font-semibold font-mono whitespace-nowrap ${isDepositLocked ? 'text-neutral-100/50' : 'text-neutral-100'}`}>
-                {formatMoney(acc.balance, currency, lang)}
+              <span className={`text-base font-semibold font-mono whitespace-nowrap ${isDepositLocked ? 'text-neutral-100/50' : acc.type === 'credit' ? 'text-amber-400' : 'text-neutral-100'}`}>
+                {formatMoney(accountMainAmount, currency, lang)}
               </span>
             </div>
             {hasDisplayableYield && yieldEstimate && (
@@ -4822,9 +4882,9 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
                   : `/${lang === 'ru' ? 'мес' : 'mo'}`}
               </span>
             )}
-            {creditDebt > 0 && (
-              <span className="text-[10px] text-amber-400">
-                {lang === 'ru' ? 'Долг:' : 'Debt:'} {formatMoney(creditDebt, currency, lang)}
+            {acc.type === 'credit' && (
+              <span className="mt-1 text-[10px] text-amber-400/80">
+                {lang === 'ru' ? 'Лимит:' : 'Limit:'} {formatMoney(accountCreditLimit, currency, lang)}
               </span>
             )}
           </div>
@@ -5025,8 +5085,22 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
                 ? Math.max(0, (singleAccount.creditLimit || singleAccount.balance) - singleAccount.balance)
                 : 0;
               const singleAccountBalance = singleAccount
-                ? (singleAccount.type === 'debt' ? Math.abs(singleAccount.balance) : singleAccount.balance)
+                ? (singleAccount.type === 'credit'
+                  ? singleCreditDebt
+                  : singleAccount.type === 'debt' ? Math.abs(singleAccount.balance) : singleAccount.balance)
                 : totalBalance;
+              const singleCreditLimit = singleAccount?.type === 'credit'
+                ? (singleAccount.creditLimit || singleAccount.balance)
+                : 0;
+              const canCollapse = bankAccounts.length > 1;
+              const isCollapsed = Boolean(collapsedBankGroups[bankId]);
+              const handleBankHeaderClick = () => {
+                if (canCollapse) {
+                  setCollapsedBankGroups(current => ({ ...current, [bankId]: !current[bankId] }));
+                } else if (singleAccount) {
+                  startEditing(singleAccount);
+                }
+              };
 
               return (
                 <div
@@ -5034,14 +5108,22 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
                   className={`${tokens.components.card} flex flex-col justify-between`}
                 >
                   <div
-                    className={`flex flex-col gap-2 p-3.5 sm:p-4 bg-[#161b22] border-b border-[#30363d]/60 xl:flex-row xl:items-center xl:justify-between ${singleAccount ? 'cursor-pointer hover:bg-[#1c222b]' : ''}`}
-                    onClick={singleAccount ? () => startEditing(singleAccount) : undefined}
-                    onKeyDown={singleAccount ? e => {
-                      if (e.key === 'Enter' || e.key === ' ') startEditing(singleAccount);
+                    className={`flex flex-col gap-2 p-3.5 sm:p-4 bg-[#161b22] border-b border-[#30363d]/60 xl:flex-row xl:items-center xl:justify-between ${singleAccount || canCollapse ? 'cursor-pointer hover:bg-[#1c222b]' : ''}`}
+                    onClick={singleAccount || canCollapse ? handleBankHeaderClick : undefined}
+                    onKeyDown={singleAccount || canCollapse ? e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleBankHeaderClick();
+                      }
                     } : undefined}
-                    role={singleAccount ? 'button' : undefined}
-                    tabIndex={singleAccount ? 0 : undefined}
-                    aria-label={singleAccount ? `${bankName} (${singleAccount.name}), ${lang === 'ru' ? 'редактировать счёт' : 'edit account'}` : undefined}
+                    role={singleAccount || canCollapse ? 'button' : undefined}
+                    tabIndex={singleAccount || canCollapse ? 0 : undefined}
+                    aria-expanded={canCollapse ? !isCollapsed : undefined}
+                    aria-label={singleAccount
+                      ? `${bankName} (${singleAccount.name}), ${lang === 'ru' ? 'редактировать счёт' : 'edit account'}`
+                      : canCollapse
+                        ? `${bankName}, ${lang === 'ru' ? (isCollapsed ? 'развернуть счета' : 'свернуть счета') : (isCollapsed ? 'expand accounts' : 'collapse accounts')}`
+                        : undefined}
                   >
                     <div className="flex min-w-0 flex-1 items-center gap-3">
                       {renderBankLogo(bankId)}
@@ -5063,6 +5145,9 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
                           </div>
                         )}
                       </div>
+                      {canCollapse && (
+                        <ChevronDown className={`h-4 w-4 shrink-0 text-neutral-400 transition-transform ${isCollapsed ? 'rotate-[-90deg]' : ''}`} />
+                      )}
                     </div>
 
                     <div className="max-w-full shrink-0 self-end text-right xl:max-w-[48%] xl:self-auto">
@@ -5086,7 +5171,7 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
                             🔒
                           </span>
                         )}
-                        <span className={`text-2xl font-semibold font-mono tracking-tight tabular-nums block ${singleAccountStatus?.isLocked ? 'text-white/50' : 'text-white'}`}>
+                        <span className={`text-2xl font-semibold font-mono tracking-tight tabular-nums block ${singleAccountStatus?.isLocked ? 'text-white/50' : singleAccount?.type === 'credit' ? 'text-amber-400' : 'text-white'}`}>
                           {formatMoney(singleAccountBalance, currency, lang)}
                         </span>
                       </div>
@@ -5097,9 +5182,9 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
                             : `/${lang === 'ru' ? 'мес' : 'mo'}`}
                         </span>
                       )}
-                      {singleCreditDebt > 0 && (
-                        <span className="block text-right text-[10px] text-amber-400">
-                          {lang === 'ru' ? 'Долг:' : 'Debt:'} {formatMoney(singleCreditDebt, currency, lang)}
+                      {singleAccount?.type === 'credit' && (
+                        <span className="mt-1 block text-right text-[10px] text-amber-400/80">
+                          {lang === 'ru' ? 'Лимит:' : 'Limit:'} {formatMoney(singleCreditLimit, currency, lang)}
                         </span>
                       )}
                     </div>
@@ -5121,7 +5206,7 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
                     </div>
                   )}
 
-                  {!singleAccount && (
+                  {!singleAccount && !isCollapsed && (
                     <div className="divide-y divide-[#30363d]/40 flex-1">
                       {bankAccounts.map(renderProductRow)}
                     </div>
@@ -5141,10 +5226,10 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
               <div className="bg-[#0d1117] border border-[#30363d] rounded-2xl overflow-hidden">
                 <div className="flex items-center justify-between p-3 bg-[#161b22] border-b border-[#30363d]/60 text-xs font-semibold text-neutral-200">
                   <div className="flex items-center gap-2">
-                    <CreditCard className="w-4 h-4 text-emerald-400" />
+                    <CreditCard className="w-4 h-4 text-blue-400" />
                     <span>{lang === 'ru' ? '💳 Дебетовые карты и счета' : '💳 Debit Cards & Checking'}</span>
                   </div>
-                  <span className="font-mono text-neutral-200">
+                  <span className="text-2xl font-semibold font-mono tabular-nums text-neutral-200">
                     {formatMoney(availableAccounts.filter(a => a.type !== 'cash').reduce((sum, a) => sum + a.balance, 0), currency, lang)}
                   </span>
                 </div>
@@ -5162,7 +5247,7 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
                     <PiggyBank className="w-4 h-4 text-teal-400" />
                     <span>{lang === 'ru' ? '🏦 Вклады и накопительные счета' : '🏦 Savings & Deposits'}</span>
                   </div>
-                  <span className="font-mono text-teal-300">
+                  <span className="text-2xl font-semibold font-mono tabular-nums text-teal-300">
                     {formatMoney(totalSavingsFunds, currency, lang)}
                   </span>
                 </div>
@@ -5175,12 +5260,12 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
             {/* 3. Cash */}
             {accounts.filter(a => a.type === 'cash').length > 0 && (
               <div className="bg-[#0d1117] border border-[#30363d] rounded-2xl overflow-hidden">
-                <div className="flex items-center justify-between p-3 bg-[#161b22] border-b border-[#30363d]/60 text-xs font-semibold text-green-300">
+                <div className="flex items-center justify-between p-3 bg-[#161b22] border-b border-[#30363d]/60 text-xs font-semibold text-gray-300">
                   <div className="flex items-center gap-2">
-                    <Banknote className="w-4 h-4 text-green-400" />
+                    <Banknote className="w-4 h-4 text-gray-400" />
                     <span>{lang === 'ru' ? '💵 Наличные' : '💵 Cash'}</span>
                   </div>
-                  <span className="font-mono text-green-300">
+                  <span className="text-2xl font-semibold font-mono tabular-nums text-gray-300">
                     {formatMoney(accounts.filter(a => a.type === 'cash').reduce((sum, a) => sum + a.balance, 0), currency, lang)}
                   </span>
                 </div>
@@ -5198,8 +5283,13 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
                     <CreditCard className="w-4 h-4 text-amber-400" />
                     <span>{lang === 'ru' ? '💳 Кредитные карты' : '💳 Credit Cards'}</span>
                   </div>
-                  <span className="font-mono text-amber-300">
-                    {formatMoney(totalCreditAvailable, currency, lang)}
+                  <span className="flex flex-col items-end">
+                    <span className="text-2xl font-semibold font-mono tabular-nums text-amber-300">
+                      {formatMoney(totalCreditDebt, currency, lang)}
+                    </span>
+                    <span className="text-[10px] font-normal text-amber-300/70">
+                      {lang === 'ru' ? 'Лимит:' : 'Limit:'} {formatMoney(totalCreditLimit, currency, lang)}
+                    </span>
                   </span>
                 </div>
                 <div className="divide-y divide-[#30363d]/40">
@@ -5216,7 +5306,7 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
                     <Handshake className="w-4 h-4 text-red-400" />
                     <span>{lang === 'ru' ? '🤝 Кредиты и займы' : '🤝 Loans & Debts'}</span>
                   </div>
-                  <span className="font-mono text-red-400">
+                  <span className="text-2xl font-semibold font-mono tabular-nums text-red-400">
                     -{formatMoney(totalDebts, currency, lang)}
                   </span>
                 </div>
