@@ -8,6 +8,14 @@ export type Account = {
   balance: number;
   creditLimit?: number; // Maximum limit for credit cards
   gracePeriodDays?: number; // Interest-free days (e.g. 100 days)
+  gracePeriodEndDate?: string;
+  openedAt?: string;
+  depositTermValue?: number;
+  depositTermUnit?: 'days' | 'months';
+  autoRenewal?: boolean;
+  payoutFrequency?: 'monthly' | 'at_term' | 'daily';
+  payoutDay?: number;
+  payoutEndDate?: string;
   type?: AccountType;
   bank?: string;
   interestRate?: number;

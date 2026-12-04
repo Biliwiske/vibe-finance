@@ -3748,10 +3748,95 @@ export const BANKS = [
   { id: 'revolut', name: 'Revolut', icon: Building2, color: 'text-white', bg: 'bg-white/10' }
 ];
 
+function getLocalDateInputValue(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function addAccountTerm(date: string, value: number, unit: 'days' | 'months') {
+  const [year, month, day] = date.split('-').map(Number);
+  if (!year || !month || !day || !Number.isInteger(value) || value <= 0) return '';
+
+  if (unit === 'days') {
+    const result = new Date(Date.UTC(year, month - 1, day + value));
+    return `${result.getUTCFullYear()}-${String(result.getUTCMonth() + 1).padStart(2, '0')}-${String(result.getUTCDate()).padStart(2, '0')}`;
+  }
+
+  const monthIndex = year * 12 + month - 1 + value;
+  const resultYear = Math.floor(monthIndex / 12);
+  const resultMonth = monthIndex % 12;
+  const lastDay = new Date(Date.UTC(resultYear, resultMonth + 1, 0)).getUTCDate();
+  const result = new Date(Date.UTC(resultYear, resultMonth, Math.min(day, lastDay)));
+  return `${result.getUTCFullYear()}-${String(result.getUTCMonth() + 1).padStart(2, '0')}-${String(result.getUTCDate()).padStart(2, '0')}`;
+}
+
+function getDepositMaturityDate(account: Account, today: string) {
+  if (!account.openedAt || !account.depositTermValue || !account.depositTermUnit) return '';
+  const initialMaturity = addAccountTerm(account.openedAt, account.depositTermValue, account.depositTermUnit);
+  if (!initialMaturity || !account.autoRenewal || initialMaturity > today) return initialMaturity;
+
+  const [startYear, startMonth, startDay] = initialMaturity.split('-').map(Number);
+  const [todayYear, todayMonth, todayDay] = today.split('-').map(Number);
+  const todayDate = Date.UTC(todayYear, todayMonth - 1, todayDay);
+  let maturity = initialMaturity;
+
+  if (account.depositTermUnit === 'months') {
+    const monthDifference = (todayYear - startYear) * 12 + todayMonth - startMonth;
+    const cycles = Math.max(0, Math.floor(monthDifference / account.depositTermValue));
+    maturity = addAccountTerm(initialMaturity, cycles * account.depositTermValue, 'months');
+  } else {
+    const elapsedDays = Math.floor((todayDate - Date.UTC(startYear, startMonth - 1, startDay)) / 86_400_000);
+    const cycles = Math.max(0, Math.floor(elapsedDays / account.depositTermValue));
+    maturity = addAccountTerm(initialMaturity, cycles * account.depositTermValue, 'days');
+  }
+
+  while (maturity <= today) {
+    maturity = addAccountTerm(maturity, account.depositTermValue, account.depositTermUnit);
+  }
+  return maturity;
+}
+
+function formatAccountDate(date: string, lang: string) {
+  const [year, month, day] = date.split('-').map(Number);
+  if (!year || !month || !day) return date;
+  return new Intl.DateTimeFormat(lang === 'ru' ? 'ru-RU' : 'en-GB', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    timeZone: 'UTC'
+  }).format(new Date(Date.UTC(year, month - 1, day)));
+}
+
+function getAccountYieldEstimate(account: Account) {
+  if (!account.interestRate || account.balance <= 0) return null;
+  if (account.type === 'deposit') {
+    if (!account.depositTermValue || !account.depositTermUnit) return null;
+    const termInYears = account.depositTermUnit === 'months'
+      ? account.depositTermValue / 12
+      : account.depositTermValue / 365;
+    return {
+      amount: account.balance * (account.interestRate / 100) * termInYears,
+      isTermProfit: true
+    };
+  }
+  if (account.type === 'savings') {
+    return {
+      amount: (account.balance * (account.interestRate / 100)) / 12,
+      isTermProfit: false
+    };
+  }
+  return null;
+}
+
 function AccountForm({ 
   isNew, name, setName, balance, setBalance, type, setType, interestRate, setInterestRate, 
   creditLimit, setCreditLimit, gracePeriodDays, setGracePeriodDays,
-  bank, setBank, cancel, handleSubmit, onRemove, t, currency, lang 
+  gracePeriodEndDate, setGracePeriodEndDate, openedAt, setOpenedAt,
+  depositTermValue, setDepositTermValue, depositTermUnit, setDepositTermUnit, autoRenewal, setAutoRenewal,
+  payoutFrequency, setPayoutFrequency, payoutDay, setPayoutDay, payoutEndDate, setPayoutEndDate,
+  accountFormError, bank, setBank, cancel, handleSubmit, onRemove, t, currency, lang
 }: any) {
   const [showBankSelector, setShowBankSelector] = React.useState(false);
   const selectedBankInfo = FULL_BANKS.find(b => b.id === bank);
@@ -3759,6 +3844,10 @@ function AccountForm({
   const numBalance = parseFloat(balance) || 0;
   const numLimit = parseFloat(creditLimit) || 0;
   const numRate = parseFloat(interestRate) || 0;
+  const parsedTermValue = parseInt(depositTermValue, 10) || 0;
+  const calculatedMaturityDate = openedAt && parsedTermValue > 0
+    ? addAccountTerm(openedAt, parsedTermValue, depositTermUnit)
+    : '';
 
   // Real-time calculations for credit cards
   const creditDebt = type === 'credit' ? Math.max(0, (numLimit || numBalance) - numBalance) : 0;
@@ -3766,6 +3855,10 @@ function AccountForm({
 
   // Real-time calculations for yields
   const monthlyYield = (type === 'deposit' || type === 'savings' || numRate > 0) && numRate > 0 ? (numBalance * (numRate / 100)) / 12 : 0;
+  const depositProfit = type === 'deposit' && parsedTermValue > 0
+    ? numBalance * (numRate / 100) * (depositTermUnit === 'months' ? parsedTermValue / 12 : parsedTermValue / 365)
+    : 0;
+  const previewYield = type === 'deposit' ? depositProfit : monthlyYield;
 
   const handleSelectType = (selectedType: AccountType) => {
     setType(selectedType);
@@ -3783,6 +3876,11 @@ function AccountForm({
       }
       else if (selectedType === 'credit') setName(lang === 'ru' ? 'Кредитная карта' : 'Credit Card');
       else if (selectedType === 'debt') setName(lang === 'ru' ? 'Кредит / Займ' : 'Loan');
+    }
+    if (selectedType === 'deposit' && type !== 'deposit') {
+      setOpenedAt(getLocalDateInputValue());
+      setDepositTermValue('3');
+      setDepositTermUnit('months');
     }
   };
 
@@ -3989,6 +4087,18 @@ function AccountForm({
               </div>
             </div>
 
+            <div>
+              <label className="block text-[11px] font-medium text-neutral-400 mb-1">
+                {lang === 'ru' ? 'Следующий платёж до' : 'Next payment due'}
+              </label>
+              <input
+                type="date"
+                value={gracePeriodEndDate}
+                onChange={e => setGracePeriodEndDate(e.target.value)}
+                className="w-full bg-[#161b22] border border-[#30363d] rounded-xl px-3.5 py-2 outline-none focus:border-emerald-500/50 text-neutral-100 text-sm"
+              />
+            </div>
+
             {/* Live Credit Card preview bar */}
             {numLimit > 0 && (
               <div className="pt-2 border-t border-[#30363d]/60 flex flex-col gap-1.5 text-xs">
@@ -4051,6 +4161,143 @@ function AccountForm({
           </div>
         )}
 
+        {type === 'deposit' && (
+          <div className="flex flex-col gap-3 p-3.5 bg-[#0d1117] border border-[#30363d] rounded-xl">
+            <h4 className="text-xs font-semibold text-neutral-200">
+              {lang === 'ru' ? 'Срок вклада' : 'Deposit term'}
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-neutral-400 mb-1">
+                  {lang === 'ru' ? 'Дата открытия' : 'Opened on'}
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={openedAt}
+                  onChange={e => setOpenedAt(e.target.value)}
+                  className="w-full bg-[#161b22] border border-[#30363d] rounded-xl px-3.5 py-2 text-neutral-100 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-neutral-400 mb-1">
+                  {lang === 'ru' ? 'Срок' : 'Term'}
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    required
+                    value={depositTermValue}
+                    onChange={e => setDepositTermValue(e.target.value)}
+                    placeholder="3"
+                    list="deposit-term-presets"
+                    className="min-w-0 bg-[#161b22] border border-[#30363d] rounded-xl px-3 py-2 text-neutral-100 text-sm"
+                  />
+                  <datalist id="deposit-term-presets">
+                    {depositTermUnit === 'months' && [3, 6, 12, 24].map(months => <option key={months} value={months} />)}
+                  </datalist>
+                  <select
+                    value={depositTermUnit}
+                    onChange={e => setDepositTermUnit(e.target.value as 'days' | 'months')}
+                    className="min-w-0 bg-[#161b22] border border-[#30363d] rounded-xl px-2 py-2 text-neutral-100 text-sm"
+                  >
+                    <option value="days">{lang === 'ru' ? 'дней' : 'days'}</option>
+                    <option value="months">{lang === 'ru' ? 'месяцев' : 'months'}</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-neutral-400 mb-1">
+                {lang === 'ru' ? 'Дата окончания' : 'Maturity date'}
+              </label>
+              <input
+                type="date"
+                readOnly
+                required
+                value={calculatedMaturityDate}
+                className="w-full bg-[#161b22] border border-[#30363d] rounded-xl px-3.5 py-2 text-neutral-300 text-sm"
+              />
+            </div>
+            <label className="flex items-center justify-between gap-3 text-xs text-neutral-300">
+              <span>{lang === 'ru' ? 'Автоматически продлевать вклад' : 'Automatically renew deposit'}</span>
+              <input
+                type="checkbox"
+                checked={autoRenewal}
+                onChange={e => setAutoRenewal(e.target.checked)}
+                className="h-4 w-4 accent-emerald-500"
+              />
+            </label>
+          </div>
+        )}
+
+        {type === 'savings' && (
+          <div className="flex flex-col gap-3 p-3.5 bg-[#0d1117] border border-[#30363d] rounded-xl">
+            <div>
+              <label className="block text-[11px] font-medium text-neutral-400 mb-1">
+                {lang === 'ru' ? 'Частота выплаты' : 'Payout frequency'}
+              </label>
+              <select
+                value={payoutFrequency}
+                onChange={e => setPayoutFrequency(e.target.value)}
+                className="w-full bg-[#161b22] border border-[#30363d] rounded-xl px-3.5 py-2 text-neutral-100 text-sm"
+              >
+                <option value="">{lang === 'ru' ? 'Не указывать' : 'Not specified'}</option>
+                <option value="monthly">{lang === 'ru' ? 'Ежемесячно' : 'Monthly'}</option>
+                <option value="at_term">{lang === 'ru' ? 'В конце срока' : 'At end of term'}</option>
+                <option value="daily">{lang === 'ru' ? 'Ежедневно (капитализация)' : 'Daily (compounding)'}</option>
+              </select>
+            </div>
+            {payoutFrequency === 'monthly' && (
+              <>
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-400 mb-1">
+                    {lang === 'ru' ? 'Дата открытия / начала выплат' : 'Opened on / payout schedule start'}
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={openedAt}
+                    onChange={e => setOpenedAt(e.target.value)}
+                    className="w-full bg-[#161b22] border border-[#30363d] rounded-xl px-3.5 py-2 text-neutral-100 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-400 mb-1">
+                    {lang === 'ru' ? 'День выплаты (необязательно)' : 'Payout day (optional)'}
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="31"
+                    step="1"
+                    value={payoutDay}
+                    onChange={e => setPayoutDay(e.target.value)}
+                    placeholder={lang === 'ru' ? 'По дате открытия' : 'Use opening date'}
+                    className="w-full bg-[#161b22] border border-[#30363d] rounded-xl px-3.5 py-2 text-neutral-100 text-sm"
+                  />
+                </div>
+              </>
+            )}
+            {payoutFrequency === 'at_term' && (
+              <div>
+                <label className="block text-[11px] font-medium text-neutral-400 mb-1">
+                  {lang === 'ru' ? 'Дата окончания срока' : 'Term end date'}
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={payoutEndDate}
+                  onChange={e => setPayoutEndDate(e.target.value)}
+                  className="w-full bg-[#161b22] border border-[#30363d] rounded-xl px-3.5 py-2 text-neutral-100 text-sm"
+                />
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Live Yield Hint */}
         {numRate > 0 && type !== 'credit' && type !== 'debt' && (
           <div className="p-2.5 bg-emerald-950/25 border border-emerald-900/50 rounded-xl text-xs text-emerald-300 flex items-center justify-between">
@@ -4058,12 +4305,18 @@ function AccountForm({
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
               {lang === 'ru' ? `Будет показано: «${numRate}% годовых»` : `Will show badge: «${numRate}% APY»`}
             </span>
-            {monthlyYield > 0 && (
+            {previewYield > 0 && (
               <span className="font-semibold font-mono text-emerald-400">
-                +{formatMoney(monthlyYield, currency, lang)}/{lang === 'ru' ? 'мес' : 'mo'}
+                +{formatMoney(previewYield, currency, lang)}{type === 'deposit'
+                  ? ` ${lang === 'ru' ? 'за весь срок' : 'total'}`
+                  : `/${lang === 'ru' ? 'мес' : 'mo'}`}
               </span>
             )}
           </div>
+        )}
+
+        {accountFormError && (
+          <p role="alert" className="text-xs text-red-400">{accountFormError}</p>
         )}
 
         <div className="flex gap-3 justify-end mt-2 pt-4 border-t border-[#30363d]/50">
@@ -4094,11 +4347,21 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
   const [interestRate, setInterestRate] = useState('');
   const [creditLimit, setCreditLimit] = useState('');
   const [gracePeriodDays, setGracePeriodDays] = useState('');
+  const [gracePeriodEndDate, setGracePeriodEndDate] = useState('');
+  const [openedAt, setOpenedAt] = useState('');
+  const [depositTermValue, setDepositTermValue] = useState('');
+  const [depositTermUnit, setDepositTermUnit] = useState<'days' | 'months'>('months');
+  const [autoRenewal, setAutoRenewal] = useState(false);
+  const [payoutFrequency, setPayoutFrequency] = useState<Account['payoutFrequency'] | ''>('');
+  const [payoutDay, setPayoutDay] = useState('');
+  const [payoutEndDate, setPayoutEndDate] = useState('');
+  const [accountFormError, setAccountFormError] = useState('');
   const [bank, setBank] = useState<string>('none');
   const [groupingMode, setGroupingMode] = useState<'bank' | 'category'>('bank');
 
   const startAdding = (defaultType: AccountType = 'checking') => {
     setEditingId('new');
+    setAccountFormError('');
     if (defaultType === 'savings') {
       setName(lang === 'ru' ? 'Накопительный счёт' : 'Savings Account');
       setInterestRate('13');
@@ -4119,17 +4382,34 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
     setType(defaultType);
     setCreditLimit('');
     setGracePeriodDays('');
+    setGracePeriodEndDate('');
+    setOpenedAt(defaultType === 'deposit' || defaultType === 'savings' ? getLocalDateInputValue() : '');
+    setDepositTermValue(defaultType === 'deposit' ? '3' : '');
+    setDepositTermUnit('months');
+    setAutoRenewal(false);
+    setPayoutFrequency('');
+    setPayoutDay('');
+    setPayoutEndDate('');
     setBank(defaultType === 'cash' ? 'none' : 'yandex');
   };
 
   const startEditing = (acc: Account) => {
     setEditingId(acc.id);
+    setAccountFormError('');
     setName(acc.name);
     setBalance(acc.balance.toString());
     setType(acc.type || 'checking');
     setInterestRate(acc.interestRate?.toString() || '');
     setCreditLimit(acc.creditLimit?.toString() || '');
     setGracePeriodDays(acc.gracePeriodDays?.toString() || '');
+    setGracePeriodEndDate(acc.gracePeriodEndDate || '');
+    setOpenedAt(acc.openedAt || (acc.type === 'savings' ? getLocalDateInputValue() : ''));
+    setDepositTermValue(acc.depositTermValue?.toString() || '');
+    setDepositTermUnit(acc.depositTermUnit || 'months');
+    setAutoRenewal(acc.autoRenewal || false);
+    setPayoutFrequency(acc.payoutFrequency || '');
+    setPayoutDay(acc.payoutDay?.toString() || '');
+    setPayoutEndDate(acc.payoutEndDate || '');
     setBank(acc.bank || 'none');
   };
 
@@ -4152,6 +4432,15 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
     const parsedRate = interestRate ? parseFloat(interestRate) : undefined;
     const parsedLimit = (type === 'credit' && creditLimit) ? parseFloat(creditLimit) : undefined;
     const parsedGrace = (type === 'credit' && gracePeriodDays) ? parseInt(gracePeriodDays, 10) : undefined;
+    const parsedTerm = type === 'deposit' ? parseInt(depositTermValue, 10) : undefined;
+    const parsedPayoutDay = payoutFrequency === 'monthly' && payoutDay
+      ? parseInt(payoutDay, 10)
+      : undefined;
+    if (parsedPayoutDay !== undefined && (!Number.isInteger(parsedPayoutDay) || parsedPayoutDay < 1 || parsedPayoutDay > 31)) {
+      setAccountFormError(lang === 'ru' ? 'Укажите день выплаты от 1 до 31.' : 'Enter a payout day from 1 to 31.');
+      return;
+    }
+    setAccountFormError('');
 
     const accountData = { 
       name, 
@@ -4160,6 +4449,14 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
       interestRate: type !== 'cash' ? parsedRate : undefined,
       creditLimit: parsedLimit,
       gracePeriodDays: parsedGrace,
+      gracePeriodEndDate: type === 'credit' ? (gracePeriodEndDate || undefined) : undefined,
+      openedAt: type === 'deposit' || (type === 'savings' && payoutFrequency === 'monthly') ? (openedAt || undefined) : undefined,
+      depositTermValue: parsedTerm,
+      depositTermUnit: type === 'deposit' ? depositTermUnit : undefined,
+      autoRenewal: type === 'deposit' ? autoRenewal : undefined,
+      payoutFrequency: type === 'savings' ? (payoutFrequency || undefined) : undefined,
+      payoutDay: parsedPayoutDay,
+      payoutEndDate: type === 'savings' && payoutFrequency === 'at_term' ? (payoutEndDate || undefined) : undefined,
       bank: type === 'cash' ? 'none' : (bank || 'none')
     };
 
@@ -4226,9 +4523,9 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
   const savingsAccounts = accounts.filter((a: Account) => a.type === 'savings' || a.type === 'deposit');
   const totalSavingsFunds = savingsAccounts.reduce((sum: number, a: Account) => sum + (a.balance > 0 ? a.balance : 0), 0);
 
-  // 3. Monthly Interest Yield across all accounts
+  // 3. Monthly yield excludes term deposits, which are shown per full term.
   const totalMonthlyYield = accounts.reduce((sum: number, a: Account) => {
-    if (!a.interestRate || a.balance <= 0) return sum;
+    if (a.type === 'deposit' || !a.interestRate || a.balance <= 0) return sum;
     return sum + (a.balance * (a.interestRate / 100)) / 12;
   }, 0);
 
@@ -4242,7 +4539,6 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
   const debtAccounts = accounts.filter((a: Account) => a.type === 'debt');
   const totalCreditLimit = creditCards.reduce((sum: number, a: Account) => sum + (a.creditLimit || a.balance), 0);
   const totalCreditAvailable = creditCards.reduce((sum: number, a: Account) => sum + a.balance, 0);
-  const totalCreditDebt = creditCards.reduce((sum: number, a: Account) => sum + Math.max(0, (a.creditLimit || a.balance) - a.balance), 0);
   const totalDebts = debtAccounts.reduce((sum: number, a: Account) => sum + Math.abs(a.balance), 0);
 
   // Bank Logo Renderer matching screenshot branding
@@ -4351,14 +4647,91 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
     }).sort((a, b) => b.totalBalance - a.totalBalance);
   }, [accounts, lang]);
 
+  const getDepositStatus = (acc: Account) => {
+    const today = getLocalDateInputValue();
+    const maturityDate = acc.type === 'deposit' ? getDepositMaturityDate(acc, today) : '';
+    return {
+      today,
+      maturityDate,
+      isLocked: Boolean(maturityDate && maturityDate > today),
+      formattedMaturityDate: maturityDate ? formatAccountDate(maturityDate, lang) : ''
+    };
+  };
+
+  const renderProductTypeBadge = (acc: Account) => {
+    const typeMeta = getProductTypeMeta(acc.type, lang);
+    if (acc.type === 'cash') return null;
+
+    return (
+      <span className={`shrink-0 rounded-md border px-2 py-0.5 text-xs font-medium ${typeMeta.style}`}>
+        {typeMeta.label}
+      </span>
+    );
+  };
+
+  const renderProductConditionBadges = (acc: Account) => {
+    const { today, maturityDate, isLocked, formattedMaturityDate } = getDepositStatus(acc);
+
+    return (
+      <>
+        {acc.type === 'deposit' && maturityDate && (
+          <span className={`shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-medium ${isLocked ? 'border-neutral-600/60 bg-neutral-700/20 text-neutral-400' : 'border-amber-700/40 bg-amber-500/10 text-amber-300'}`}>
+            {isLocked
+              ? `${lang === 'ru' ? 'До' : 'Until'} ${formattedMaturityDate}`
+              : maturityDate === today
+                ? (lang === 'ru' ? 'Доступно сегодня' : 'Available today')
+                : (lang === 'ru' ? 'Срок истёк' : 'Matured')}
+          </span>
+        )}
+        {acc.type === 'savings' && acc.payoutFrequency === 'monthly' && (
+          <span className="shrink-0 rounded-md border border-emerald-700/40 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+            {lang === 'ru'
+              ? `Выплата ${(acc.payoutDay || Number(acc.openedAt?.slice(-2)) || new Date().getDate())}-го`
+              : `Payout on day ${acc.payoutDay || Number(acc.openedAt?.slice(-2)) || new Date().getDate()}`}
+          </span>
+        )}
+        {acc.type === 'savings' && acc.payoutFrequency === 'daily' && (
+          <span
+            title={lang === 'ru' ? 'Ежедневная капитализация' : 'Daily compounding'}
+            className="shrink-0 rounded-md border border-neutral-700 bg-neutral-800/50 px-2 py-0.5 text-[10px] text-neutral-400"
+          >
+            {lang === 'ru' ? 'Капитализация' : 'Compounding'}
+          </span>
+        )}
+        {acc.type === 'savings' && acc.payoutFrequency === 'at_term' && (
+          <span className="shrink-0 rounded-md border border-emerald-700/40 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+            {acc.payoutEndDate
+              ? `${lang === 'ru' ? 'Выплата до' : 'Payout by'} ${formatAccountDate(acc.payoutEndDate, lang)}`
+              : (lang === 'ru' ? 'В конце срока' : 'At end of term')}
+          </span>
+        )}
+        {acc.type === 'credit' && acc.gracePeriodEndDate && (
+          <span className="shrink-0 rounded-md border border-amber-700/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+            {lang === 'ru' ? 'Платёж до' : 'Payment by'} {formatAccountDate(acc.gracePeriodEndDate, lang)}
+          </span>
+        )}
+      </>
+    );
+  };
+
   // Render product details while keeping rates and yields separate from type badges.
   const renderProductRow = (acc: Account) => {
-    const typeMeta = getProductTypeMeta(acc.type, lang);
+    const depositStatus = getDepositStatus(acc);
+    const isDepositLocked = depositStatus.isLocked;
+    const formattedMaturityDate = depositStatus.formattedMaturityDate;
     const hasInterestRate = typeof acc.interestRate === 'number' && Number.isFinite(acc.interestRate) && acc.interestRate > 0;
-    const monthlyYield = (acc.type === 'savings' || acc.type === 'deposit') && hasInterestRate && acc.balance > 0
-      ? (acc.balance * (acc.interestRate / 100)) / 12
+    const yieldEstimate = getAccountYieldEstimate(acc);
+    const creditDebt = acc.type === 'credit'
+      ? Math.max(0, (acc.creditLimit || acc.balance) - acc.balance)
       : 0;
-    const hasDisplayableMonthlyYield = Number.isFinite(monthlyYield) && Math.round(monthlyYield) > 0;
+    const additionalAmount = parseFloat(calcAmount) || 0;
+    const extraTermProfit = acc.type === 'deposit' && acc.depositTermValue && acc.depositTermUnit
+      ? additionalAmount * ((acc.interestRate || 0) / 100) * (acc.depositTermUnit === 'months' ? acc.depositTermValue / 12 : acc.depositTermValue / 365)
+      : 0;
+    const extraMonthlyYield = acc.type !== 'deposit'
+      ? additionalAmount * ((acc.interestRate || 0) / 100) / 12
+      : 0;
+    const hasDisplayableYield = yieldEstimate !== null && Number.isFinite(yieldEstimate.amount) && Math.round(yieldEstimate.amount) > 0;
 
     return calcId === acc.id ? (
       <motion.div 
@@ -4386,9 +4759,11 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
             className="bg-[#0d1117] border border-[#30363d] rounded-lg px-3 py-1.5 text-xs text-neutral-200 outline-none focus:border-emerald-500/50 transition-colors w-full font-mono"
           />
         </div>
-        {parseFloat(calcAmount) > 0 && acc.interestRate && (
+        {additionalAmount > 0 && acc.interestRate && (extraTermProfit > 0 || extraMonthlyYield > 0) && (
           <div className="text-xs text-neutral-300">
-            {lang === 'ru' ? 'Дополнительный доход' : 'Extra profit'}: <span className="font-semibold text-emerald-400 font-mono">+{formatMoney(((parseFloat(calcAmount) || 0) * (acc.interestRate / 100)) / 12, currency, lang)}</span> {lang === 'ru' ? '/ месяц' : '/ month'}.
+            {lang === 'ru' ? 'Дополнительная прибыль' : 'Extra profit'}: <span className="font-semibold text-emerald-400 font-mono">+{formatMoney(acc.type === 'deposit' ? extraTermProfit : extraMonthlyYield, currency, lang)}</span> {acc.type === 'deposit'
+              ? (lang === 'ru' ? 'за весь срок' : 'over the full term')
+              : (lang === 'ru' ? '/ месяц' : '/ month')}.
           </div>
         )}
       </motion.div>
@@ -4396,25 +4771,26 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
       <div 
         key={acc.id}
         onClick={() => startEditing(acc)}
-        className="flex items-center justify-between px-3 sm:px-4 py-2.5 hover:bg-[#30363d]/25 transition-all cursor-pointer group"
+        className="flex items-start justify-between gap-3 px-3 sm:px-4 py-2.5 hover:bg-[#30363d]/25 transition-all cursor-pointer group"
       >
-        <div className="flex flex-col gap-1 min-w-0 pr-3">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <span className="min-w-0 truncate text-base font-medium text-neutral-100 transition-colors group-hover:text-emerald-400">
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 max-w-full truncate text-base font-medium text-neutral-100 transition-colors group-hover:text-emerald-400">
               {acc.name}
             </span>
-            <span className={`shrink-0 rounded-md border px-2 py-0.5 text-xs font-medium ${typeMeta.style}`}>
-              {typeMeta.label}
-            </span>
+            {renderProductTypeBadge(acc)}
           </div>
-          {hasInterestRate && (
-            <span className="text-xs text-gray-500">
-              {acc.interestRate}% {lang === 'ru' ? 'годовых' : 'APY'}
-            </span>
-          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {renderProductConditionBadges(acc)}
+            {hasInterestRate && (
+              <span className="shrink-0 rounded-md border border-[#30363d] px-1.5 py-0.5 text-[10px] text-neutral-400">
+                {acc.interestRate}% {lang === 'ru' ? 'годовых' : 'APY'}
+              </span>
+            )}
+          </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex max-w-[52%] shrink-0 items-center gap-2">
           {hasInterestRate && (
             <button
               onClick={(e) => startCalc(acc, e)}
@@ -4424,13 +4800,31 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
               <Calculator className="w-3.5 h-3.5" />
             </button>
           )}
-          <div className="flex items-baseline justify-end gap-2">
-            <span className="text-base font-semibold font-mono text-neutral-100 whitespace-nowrap">
-              {formatMoney(acc.balance, currency, lang)}
-            </span>
-            {hasDisplayableMonthlyYield && (
-              <span className="text-xs text-gray-500 whitespace-nowrap">
-                +{formatMoney(monthlyYield, currency, lang)}/{lang === 'ru' ? 'мес' : 'mo'}
+          <div className="flex min-w-0 flex-col items-end">
+            <div className="flex items-baseline justify-end gap-1.5">
+              {isDepositLocked && (
+                <span
+                  title={lang === 'ru' ? `Доступно с ${formattedMaturityDate}` : `Available from ${formattedMaturityDate}`}
+                  aria-label={lang === 'ru' ? `Доступно с ${formattedMaturityDate}` : `Available from ${formattedMaturityDate}`}
+                  className="cursor-help text-xs text-neutral-400"
+                >
+                  🔒
+                </span>
+              )}
+              <span className={`text-base font-semibold font-mono whitespace-nowrap ${isDepositLocked ? 'text-neutral-100/50' : 'text-neutral-100'}`}>
+                {formatMoney(acc.balance, currency, lang)}
+              </span>
+            </div>
+            {hasDisplayableYield && yieldEstimate && (
+              <span className="mt-1 max-w-full break-words text-right text-xs leading-4 text-gray-500">
+                +{formatMoney(yieldEstimate.amount, currency, lang)}{yieldEstimate.isTermProfit
+                  ? ` ${lang === 'ru' ? 'за весь срок' : 'total'}`
+                  : `/${lang === 'ru' ? 'мес' : 'mo'}`}
+              </span>
+            )}
+            {creditDebt > 0 && (
+              <span className="text-[10px] text-amber-400">
+                {lang === 'ru' ? 'Долг:' : 'Debt:'} {formatMoney(creditDebt, currency, lang)}
               </span>
             )}
           </div>
@@ -4520,9 +4914,6 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
             <span className="text-xl sm:text-2xl font-semibold font-mono tracking-tight text-white tabular-nums">
               {formatMoney(totalAvailableFunds, currency, lang)}
             </span>
-            <span className="text-xs text-neutral-400 font-mono">
-              {availableAccounts.length} {lang === 'ru' ? (availableAccounts.length === 1 ? 'счёт' : 'счетов') : 'accounts'}
-            </span>
           </div>
         </div>
 
@@ -4555,30 +4946,9 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
             <span className="text-xl sm:text-2xl font-semibold font-mono tracking-tight text-teal-300 tabular-nums">
               {formatMoney(totalSavingsFunds, currency, lang)}
             </span>
-            <span className="text-xs text-neutral-400 font-mono">
-              {savingsAccounts.length} {lang === 'ru' ? (savingsAccounts.length === 1 ? 'продукт' : 'продукта') : 'products'}
-            </span>
           </div>
         </div>
       </div>
-
-      {/* Credit debt warning card if applicable */}
-      {totalCreditDebt > 0 && (
-        <div className="p-3.5 bg-amber-950/20 border border-amber-900/50 rounded-xl flex items-center justify-between text-xs">
-          <div className="flex items-center gap-2">
-            <CreditCard className="w-4 h-4 text-amber-400" />
-            <span className="text-neutral-300">
-              {lang === 'ru' ? 'Задолженность по кредитным картам:' : 'Credit card debt:'}
-            </span>
-            <span className="font-semibold font-mono text-amber-400">
-              -{formatMoney(totalCreditDebt, currency, lang)}
-            </span>
-          </div>
-          <span className="text-xs text-neutral-400">
-            {lang === 'ru' ? 'не вычитается из капитала' : 'separated from capital'}
-          </span>
-        </div>
-      )}
 
       <AnimatePresence>
         {editingId !== null && (
@@ -4591,6 +4961,15 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
             interestRate={interestRate} setInterestRate={setInterestRate}
             creditLimit={creditLimit} setCreditLimit={setCreditLimit}
             gracePeriodDays={gracePeriodDays} setGracePeriodDays={setGracePeriodDays}
+            gracePeriodEndDate={gracePeriodEndDate} setGracePeriodEndDate={setGracePeriodEndDate}
+            openedAt={openedAt} setOpenedAt={setOpenedAt}
+            depositTermValue={depositTermValue} setDepositTermValue={setDepositTermValue}
+            depositTermUnit={depositTermUnit} setDepositTermUnit={setDepositTermUnit}
+            autoRenewal={autoRenewal} setAutoRenewal={setAutoRenewal}
+            payoutFrequency={payoutFrequency} setPayoutFrequency={setPayoutFrequency}
+            payoutDay={payoutDay} setPayoutDay={setPayoutDay}
+            payoutEndDate={payoutEndDate} setPayoutEndDate={setPayoutEndDate}
+            accountFormError={accountFormError}
             bank={bank} setBank={setBank}
             cancel={cancel} handleSubmit={handleSubmit} 
             onRemove={() => { if (editingId !== 'new') onRemove(editingId); cancel(); }} 
@@ -4638,38 +5017,119 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
           /* 2. GROUPED BY BANK (MATCHING THE USER'S ATTACHED SCREENSHOT MOCKUP!)      */
           /* ========================================================================= */
           <div className="mx-auto grid w-full max-w-[1200px] grid-cols-1 gap-6 sm:grid-cols-2 lg:gap-8">
-            {bankGroups.map(({ bankId, bankName, bankAccounts, totalBalance }) => (
-              <div 
-                key={bankId} 
-                className={`${tokens.components.card} flex flex-col justify-between`}
-              >
-                {/* Bank Card Header */}
-                <div className="flex flex-col gap-2 p-3.5 sm:p-4 bg-[#161b22] border-b border-[#30363d]/60 xl:flex-row xl:items-center xl:justify-between">
-                  <div className="flex min-w-0 items-center gap-3">
-                    {renderBankLogo(bankId)}
-                    <div className="min-w-0">
-                      <h3 className="text-lg font-bold text-neutral-100 leading-tight">
-                        {bankName}
-                      </h3>
-                      <span className={`${tokens.typography.secondary} mt-0.5 block truncate`}>
-                        {lang === 'ru' ? 'Банковские продукты' : 'Bank products'} • {bankAccounts.length} {lang === 'ru' ? (bankAccounts.length === 1 ? 'продукт' : 'продукта') : 'products'}
-                      </span>
+            {bankGroups.map(({ bankId, bankName, bankAccounts, totalBalance }) => {
+              const singleAccount = bankAccounts.length === 1 ? bankAccounts[0] : null;
+              const singleAccountStatus = singleAccount ? getDepositStatus(singleAccount) : null;
+              const singleAccountYield = singleAccount ? getAccountYieldEstimate(singleAccount) : null;
+              const singleCreditDebt = singleAccount?.type === 'credit'
+                ? Math.max(0, (singleAccount.creditLimit || singleAccount.balance) - singleAccount.balance)
+                : 0;
+              const singleAccountBalance = singleAccount
+                ? (singleAccount.type === 'debt' ? Math.abs(singleAccount.balance) : singleAccount.balance)
+                : totalBalance;
+
+              return (
+                <div
+                  key={bankId}
+                  className={`${tokens.components.card} flex flex-col justify-between`}
+                >
+                  <div
+                    className={`flex flex-col gap-2 p-3.5 sm:p-4 bg-[#161b22] border-b border-[#30363d]/60 xl:flex-row xl:items-center xl:justify-between ${singleAccount ? 'cursor-pointer hover:bg-[#1c222b]' : ''}`}
+                    onClick={singleAccount ? () => startEditing(singleAccount) : undefined}
+                    onKeyDown={singleAccount ? e => {
+                      if (e.key === 'Enter' || e.key === ' ') startEditing(singleAccount);
+                    } : undefined}
+                    role={singleAccount ? 'button' : undefined}
+                    tabIndex={singleAccount ? 0 : undefined}
+                    aria-label={singleAccount ? `${bankName} (${singleAccount.name}), ${lang === 'ru' ? 'редактировать счёт' : 'edit account'}` : undefined}
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      {renderBankLogo(bankId)}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <h3 className="min-w-0 max-w-full truncate text-lg font-bold text-neutral-100 leading-tight">
+                            {singleAccount && bankId !== 'cash' ? `${bankName} (${singleAccount.name})` : bankName}
+                          </h3>
+                          {singleAccount && renderProductTypeBadge(singleAccount)}
+                        </div>
+                        {singleAccount && (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            {renderProductConditionBadges(singleAccount)}
+                            {singleAccount.interestRate && singleAccount.interestRate > 0 && (
+                              <span className="shrink-0 rounded-md border border-[#30363d] px-1.5 py-0.5 text-[10px] text-neutral-400">
+                                {singleAccount.interestRate}% {lang === 'ru' ? 'годовых' : 'APY'}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="max-w-full shrink-0 self-end text-right xl:max-w-[48%] xl:self-auto">
+                      <div className="flex items-center justify-end gap-1.5">
+                        {singleAccount?.interestRate && singleAccount.interestRate > 0 && (
+                          <button
+                            onClick={e => startCalc(singleAccount, e)}
+                            className="hidden xl:block text-neutral-400 hover:text-emerald-400 transition-all bg-[#0d1117] border border-[#30363d] rounded-md p-1.5"
+                            title={lang === 'ru' ? 'Калькулятор доходности' : 'Calculator'}
+                          >
+                            <Calculator className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {singleAccountStatus?.isLocked && (
+                          <span
+                            title={lang === 'ru'
+                              ? `Доступно с ${singleAccountStatus.formattedMaturityDate}`
+                              : `Available from ${singleAccountStatus.formattedMaturityDate}`}
+                            className="cursor-help text-xs text-neutral-400"
+                          >
+                            🔒
+                          </span>
+                        )}
+                        <span className={`text-2xl font-semibold font-mono tracking-tight tabular-nums block ${singleAccountStatus?.isLocked ? 'text-white/50' : 'text-white'}`}>
+                          {formatMoney(singleAccountBalance, currency, lang)}
+                        </span>
+                      </div>
+                      {singleAccountYield && Number.isFinite(singleAccountYield.amount) && Math.round(singleAccountYield.amount) > 0 && (
+                        <span className="mt-1 max-w-full break-words text-xs leading-4 text-gray-500">
+                          +{formatMoney(singleAccountYield.amount, currency, lang)}{singleAccountYield.isTermProfit
+                            ? ` ${lang === 'ru' ? 'за весь срок' : 'total'}`
+                            : `/${lang === 'ru' ? 'мес' : 'mo'}`}
+                        </span>
+                      )}
+                      {singleCreditDebt > 0 && (
+                        <span className="block text-right text-[10px] text-amber-400">
+                          {lang === 'ru' ? 'Долг:' : 'Debt:'} {formatMoney(singleCreditDebt, currency, lang)}
+                        </span>
+                      )}
                     </div>
                   </div>
 
-                  <div className="self-end text-right xl:self-auto">
-                    <span className="text-2xl font-semibold font-mono tracking-tight text-white tabular-nums block">
-                      {formatMoney(totalBalance, currency, lang)}
-                    </span>
-                  </div>
-                </div>
+                  {singleAccount && (
+                    <div className="flex min-h-20 flex-1 items-center justify-center p-3">
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          startAdding(singleAccount.type || 'checking');
+                          setBank(bankId === 'cash' ? 'none' : bankId);
+                        }}
+                        className="rounded-lg border border-dashed border-[#30363d] px-6 py-3 text-sm font-medium text-neutral-500 transition-colors hover:border-neutral-500 hover:text-neutral-300"
+                      >
+                        {lang === 'ru' ? '+ Добавить счет' : '+ Add account'}
+                      </button>
+                    </div>
+                  )}
 
-                {/* Bank Product Rows */}
-                <div className="divide-y divide-[#30363d]/40 flex-1">
-                  {bankAccounts.map(renderProductRow)}
+                  {!singleAccount && (
+                    <div className="divide-y divide-[#30363d]/40 flex-1">
+                      {bankAccounts.map(renderProductRow)}
+                    </div>
+                  )}
+                  {singleAccount && calcId === singleAccount.id && renderProductRow(singleAccount)}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         ) : (
           /* ========================================================================= */
