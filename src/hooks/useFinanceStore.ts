@@ -1,19 +1,23 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
-import { Account, Payment, Goal, Purchase, Transaction, Category } from '../types';
+import { useState, useEffect, useRef } from 'react';
+import {
+  Account,
+  AccountType,
+  Category,
+  CurrencyCode,
+  Goal,
+  Payment,
+  Purchase,
+  Recurrence,
+  Transaction,
+  TransactionType,
+  UserSettings,
+} from '../types';
 import { supabase } from '../lib/supabase';
 
-const FINANCE_DATA_UPDATED_AT_KEY = 'vibe_finance_updated_at';
 const FINANCE_DATA_SYNC_USER_KEY = 'vibe_finance_sync_user_id';
-
-type FinanceSnapshot = {
-  accounts: Account[];
-  transactions: Transaction[];
-  payments: Payment[];
-  goals: Goal[];
-  purchases: Purchase[];
-  categories: Category[];
-  salary: number;
-};
+const ACCOUNT_TYPES: AccountType[] = ['checking', 'credit', 'savings', 'deposit', 'cash', 'crypto', 'debt'];
+const RECURRENCES: Recurrence[] = ['none', 'weekly', 'monthly', 'yearly'];
+type DatabaseRow = Record<string, unknown>;
 
 function migrateGoal(goal: Goal): Goal {
   const createdAt = typeof goal.createdAt === 'string' && Number.isFinite(Date.parse(goal.createdAt))
@@ -26,45 +30,284 @@ function migrateGoal(goal: Goal): Goal {
   return { ...goal, createdAt, startingSavedAmount };
 }
 
-function needsGoalMigration(value: unknown): boolean {
-  const data = value && typeof value === 'object' ? value as Partial<FinanceSnapshot> : {};
-  return Array.isArray(data.goals) && data.goals.some(goal =>
-    typeof goal.createdAt !== 'string'
-    || !Number.isFinite(Date.parse(goal.createdAt))
-    || typeof goal.startingSavedAmount !== 'number'
-    || !Number.isFinite(goal.startingSavedAmount)
-  );
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-function normalizeFinanceSnapshot(value: unknown): FinanceSnapshot {
-  const data = value && typeof value === 'object' ? value as Partial<FinanceSnapshot> : {};
+function asNumber(value: unknown, fallback = 0): number {
+  const parsed = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function optionalNumber(value: unknown): number | undefined {
+  if (value === null || value === undefined || value === '') return undefined;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function asDateOnly(value: unknown): string | undefined {
+  const text = asString(value);
+  return text ? text.slice(0, 10) : undefined;
+}
+
+function getAccountEndDate(account: Account): string | undefined {
+  if (!account.openedAt || !account.depositTermValue || !account.depositTermUnit) return undefined;
+  const openedAt = new Date(`${account.openedAt.slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(openedAt.getTime())) return undefined;
+  if (account.depositTermUnit === 'days') {
+    openedAt.setUTCDate(openedAt.getUTCDate() + account.depositTermValue);
+  } else {
+    openedAt.setUTCMonth(openedAt.getUTCMonth() + account.depositTermValue);
+  }
+  return openedAt.toISOString().slice(0, 10);
+}
+
+function mapAccountRow(row: DatabaseRow): Account {
+  const typeValue = asString(row.account_type);
+  const type = ACCOUNT_TYPES.find(accountType => accountType === typeValue) || 'checking';
+  const creditLimit = optionalNumber(row.credit_limit);
+  const currentDebt = optionalNumber(row.current_debt);
+
   return {
-    accounts: Array.isArray(data.accounts) ? data.accounts : [],
-    transactions: Array.isArray(data.transactions) ? data.transactions : [],
-    payments: Array.isArray(data.payments) ? data.payments : [],
-    goals: Array.isArray(data.goals) ? data.goals.map(migrateGoal) : [],
-    purchases: Array.isArray(data.purchases) ? data.purchases : [],
-    categories: Array.isArray(data.categories) ? data.categories : defaultCategories,
-    salary: typeof data.salary === 'number' && Number.isFinite(data.salary) ? data.salary : 0,
+    id: String(row.id),
+    name: String(row.name ?? ''),
+    type,
+    bank: asString(row.bank_key) || 'none',
+    bankName: asString(row.bank_name),
+    balance: type === 'credit'
+      ? (creditLimit ?? 0) - (currentDebt ?? 0)
+      : asNumber(row.balance),
+    creditLimit,
+    interestRate: optionalNumber(row.interest_rate),
+    openedAt: asDateOnly(row.opened_at),
+    endDate: asDateOnly(row.end_date),
+    capitalizationEnabled: row.capitalization_enabled === true,
+    depositTermValue: optionalNumber(row.deposit_term_value),
+    depositTermUnit: row.deposit_term_unit === 'days' || row.deposit_term_unit === 'months'
+      ? row.deposit_term_unit
+      : undefined,
+    autoRenewal: row.auto_renewal === true,
+    payoutFrequency: row.payout_frequency === 'monthly' || row.payout_frequency === 'at_term' || row.payout_frequency === 'daily'
+      ? row.payout_frequency
+      : undefined,
+    payoutDay: optionalNumber(row.payout_day),
+    payoutEndDate: asDateOnly(row.payout_end_date),
+    gracePeriodDays: optionalNumber(row.grace_period_days),
+    gracePeriodEndDate: asDateOnly(row.grace_period_end_date),
+    isArchived: row.is_archived === true,
   };
 }
 
-function mergeFinanceSnapshots(local: FinanceSnapshot, remote: FinanceSnapshot): FinanceSnapshot {
-  const mergeById = <T extends { id: string }>(localItems: T[], remoteItems: T[]) => {
-    const merged = new Map(remoteItems.map(item => [item.id, item]));
-    localItems.forEach(item => merged.set(item.id, item));
-    return [...merged.values()];
-  };
-
+function mapAccountToRow(account: Account, userId: string): DatabaseRow {
+  const type = account.type || 'checking';
+  const creditLimit = account.creditLimit ?? account.balance;
   return {
-    accounts: mergeById(local.accounts, remote.accounts),
-    transactions: mergeById(local.transactions, remote.transactions),
-    payments: mergeById(local.payments, remote.payments),
-    goals: mergeById(local.goals, remote.goals),
-    purchases: mergeById(local.purchases, remote.purchases),
-    categories: mergeById(local.categories, remote.categories),
-    salary: local.salary !== 0 ? local.salary : remote.salary,
+    id: account.id,
+    user_id: userId,
+    account_type: type,
+    bank_key: account.bank || 'none',
+    bank_name: account.bankName ?? null,
+    name: account.name,
+    balance: type === 'credit' ? null : account.balance,
+    credit_limit: type === 'credit' ? creditLimit : null,
+    current_debt: type === 'credit' ? Math.max(0, creditLimit - account.balance) : null,
+    interest_rate: account.interestRate ?? null,
+    opened_at: account.openedAt ?? null,
+    end_date: account.endDate ?? getAccountEndDate(account) ?? null,
+    capitalization_enabled: account.capitalizationEnabled ?? account.payoutFrequency === 'daily',
+    deposit_term_value: account.depositTermValue ?? null,
+    deposit_term_unit: account.depositTermUnit ?? null,
+    auto_renewal: account.autoRenewal ?? false,
+    payout_frequency: account.payoutFrequency ?? null,
+    payout_day: account.payoutDay ?? null,
+    payout_end_date: account.payoutEndDate ?? null,
+    grace_period_days: account.gracePeriodDays ?? null,
+    grace_period_end_date: account.gracePeriodEndDate ?? null,
+    is_archived: account.isArchived ?? false,
   };
+}
+
+function mapTransactionRow(row: DatabaseRow): Transaction {
+  const type = row.transaction_type === 'income' ? 'income' : 'expense';
+  return {
+    id: String(row.id),
+    accountId: String(row.account_id),
+    categoryId: String(row.category_id),
+    type,
+    amount: Math.abs(asNumber(row.amount)),
+    date: String(row.transaction_date),
+    note: asString(row.description),
+    recurrence: RECURRENCES.find(recurrence => recurrence === row.recurrence),
+    isRecurring: row.is_recurring === true,
+    skipBalanceUpdate: row.skip_balance_update === true,
+  };
+}
+
+function mapTransactionToRow(transaction: Transaction, userId: string): DatabaseRow {
+  return {
+    id: transaction.id,
+    user_id: userId,
+    account_id: transaction.accountId,
+    category_id: transaction.categoryId,
+    transaction_type: transaction.type,
+    amount: transaction.type === 'expense'
+      ? -Math.abs(transaction.amount)
+      : Math.abs(transaction.amount),
+    transaction_date: transaction.date,
+    description: transaction.note ?? null,
+    recurrence: transaction.recurrence ?? null,
+    is_recurring: transaction.isRecurring ?? false,
+    skip_balance_update: transaction.skipBalanceUpdate ?? false,
+  };
+}
+
+function mapGoalRow(row: DatabaseRow): Goal {
+  return migrateGoal({
+    id: String(row.id),
+    name: String(row.name ?? ''),
+    targetAmount: asNumber(row.target_amount),
+    savedAmount: asNumber(row.saved_amount),
+    monthlyContribution: asNumber(row.monthly_contribution),
+    startingSavedAmount: asNumber(row.starting_saved_amount),
+    createdAt: String(row.created_at),
+    linkedAccountId: asString(row.linked_account_id),
+    deadline: asDateOnly(row.deadline),
+  });
+}
+
+function mapGoalToRow(goal: Goal, userId: string): DatabaseRow {
+  return {
+    id: goal.id,
+    user_id: userId,
+    name: goal.name,
+    target_amount: goal.targetAmount,
+    saved_amount: goal.savedAmount,
+    monthly_contribution: goal.monthlyContribution,
+    starting_saved_amount: goal.startingSavedAmount ?? goal.savedAmount,
+    created_at: goal.createdAt ?? new Date().toISOString(),
+    deadline: goal.deadline ?? null,
+    linked_account_id: goal.linkedAccountId ?? null,
+  };
+}
+
+function mapCategoryRow(row: DatabaseRow): Category {
+  return {
+    id: String(row.id),
+    name: String(row.name ?? ''),
+    icon: String(row.icon ?? ''),
+    color: asString(row.color),
+    type: row.transaction_type === 'income' ? 'income' : 'expense',
+    parentId: asString(row.parent_category_id) ?? null,
+    isParent: row.is_parent === true,
+  };
+}
+
+function mapCategoryToRow(category: Category, userId: string): DatabaseRow {
+  return {
+    id: category.id,
+    user_id: userId,
+    name: category.name,
+    icon: category.icon,
+    color: category.color ?? null,
+    transaction_type: category.type,
+    parent_category_id: category.parentId ?? null,
+    is_parent: category.isParent ?? false,
+  };
+}
+
+function mapPaymentRow(row: DatabaseRow): Payment {
+  return {
+    id: String(row.id),
+    name: String(row.name ?? ''),
+    amount: asNumber(row.amount),
+    date: asDateOnly(row.scheduled_date),
+    isActive: row.is_active === true,
+    recurrence: RECURRENCES.find(recurrence => recurrence === row.recurrence),
+    isFlexible: row.is_flexible === true,
+    accountId: asString(row.account_id),
+  };
+}
+
+function mapPaymentToRow(payment: Payment, userId: string): DatabaseRow {
+  return {
+    id: payment.id,
+    user_id: userId,
+    name: payment.name,
+    amount: payment.amount,
+    scheduled_date: payment.date ?? null,
+    is_active: payment.isActive,
+    recurrence: payment.recurrence ?? null,
+    is_flexible: payment.isFlexible ?? false,
+    account_id: payment.accountId ?? null,
+  };
+}
+
+function mapPurchaseRow(row: DatabaseRow): Purchase {
+  return {
+    id: String(row.id),
+    name: String(row.name ?? ''),
+    amount: asNumber(row.amount),
+  };
+}
+
+function mapPurchaseToRow(purchase: Purchase, userId: string): DatabaseRow {
+  return {
+    id: purchase.id,
+    user_id: userId,
+    name: purchase.name,
+    amount: purchase.amount,
+  };
+}
+
+function mapUserSettingsRow(row: DatabaseRow): UserSettings {
+  const currencyValue = asString(row.currency);
+  const currencies: CurrencyCode[] = ['USD', 'EUR', 'RUB', 'GBP'];
+  const currency = currencies.find(value => value === currencyValue) || 'RUB';
+  const language = row.language === 'en' ? 'en' : 'ru';
+  const customBankOrder = Array.isArray(row.custom_bank_order)
+    ? row.custom_bank_order.filter((value): value is string => typeof value === 'string')
+    : [];
+  const uiPreferences = row.ui_preferences && typeof row.ui_preferences === 'object' && !Array.isArray(row.ui_preferences)
+    ? row.ui_preferences as Record<string, unknown>
+    : {};
+
+  return { currency, language, customBankOrder, uiPreferences };
+}
+
+function mapUserSettingsToRow(settings: UserSettings, salary: number, userId: string): DatabaseRow {
+  return {
+    user_id: userId,
+    currency: settings.currency,
+    language: settings.language,
+    custom_bank_order: settings.customBankOrder,
+    monthly_salary: salary,
+    ui_preferences: settings.uiPreferences,
+  };
+}
+
+function mergeRemoteById<T extends { id: string }>(localItems: T[], remoteItems: T[]): T[] {
+  const merged = new Map(localItems.map(item => [item.id, item]));
+  remoteItems.forEach(item => merged.set(item.id, item));
+  return [...merged.values()];
+}
+
+async function fetchUserRows(tableName: string, userId: string): Promise<DatabaseRow[]> {
+  if (!supabase) throw new Error('Supabase is not configured.');
+
+  const pageSize = 500;
+  const rows: DatabaseRow[] = [];
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await supabase
+      .from(tableName)
+      .select('*')
+      .eq('user_id', userId)
+      .order('id', { ascending: true })
+      .range(from, from + pageSize - 1);
+    if (error) throw error;
+    const page = (data ?? []) as DatabaseRow[];
+    rows.push(...page);
+    if (page.length < pageSize) return rows;
+  }
 }
 
 export const defaultCategories: Category[] = [
@@ -185,6 +428,19 @@ export function useFinanceStore(userId: string | null = null) {
     return saved ? parseFloat(saved) : 0;
   });
 
+  const [userSettings, setUserSettings] = useState<UserSettings>(() => {
+    const saved = localStorage.getItem('vibe_user_settings');
+    if (saved) return JSON.parse(saved) as UserSettings;
+    const currency = localStorage.getItem('vibe_currency');
+    const language = localStorage.getItem('vibe_lang');
+    return {
+      currency: currency === 'USD' || currency === 'EUR' || currency === 'GBP' || currency === 'RUB' ? currency : 'RUB',
+      language: language === 'en' ? 'en' : 'ru',
+      customBankOrder: [],
+      uiPreferences: {},
+    };
+  });
+
   const [accounts, setAccounts] = useState<Account[]>(() => {
     const saved = localStorage.getItem('vibe_accounts');
     return saved ? JSON.parse(saved) : [];
@@ -205,21 +461,14 @@ export function useFinanceStore(userId: string | null = null) {
     return saved ? JSON.parse(saved) : [];
   });
 
-  const financeSnapshot: FinanceSnapshot = {
-    accounts,
-    transactions,
-    payments,
-    goals,
-    purchases,
-    categories,
-    salary,
+  const financeDataRef = useRef({
+    accounts, transactions, payments, goals, purchases, categories, salary, userSettings,
+  });
+  financeDataRef.current = {
+    accounts, transactions, payments, goals, purchases, categories, salary, userSettings,
   };
-  const financeSnapshotRef = useRef(financeSnapshot);
-  financeSnapshotRef.current = financeSnapshot;
-  const financeSignature = JSON.stringify(financeSnapshot);
-  const previousLocalSignatureRef = useRef(financeSignature);
-  const pendingRemoteTimestampRef = useRef<string | null>(null);
-  const lastSyncedSignatureRef = useRef<string | null>(null);
+  const lastSyncedSignaturesRef = useRef<Record<string, string | null>>({});
+  const lastSyncedIdsRef = useRef<Record<string, string[]>>({});
   const [syncReady, setSyncReady] = useState(false);
   const [syncStatus, setSyncStatus] = useState<'local' | 'loading' | 'saving' | 'synced' | 'error'>('local');
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -256,30 +505,8 @@ export function useFinanceStore(userId: string | null = null) {
   }, [salary]);
 
   useEffect(() => {
-    if (financeSignature === previousLocalSignatureRef.current) return;
-    previousLocalSignatureRef.current = financeSignature;
-    const remoteTimestamp = pendingRemoteTimestampRef.current;
-    pendingRemoteTimestampRef.current = null;
-    localStorage.setItem(
-      FINANCE_DATA_UPDATED_AT_KEY,
-      remoteTimestamp || new Date().toISOString(),
-    );
-  }, [financeSignature]);
-
-  const applyFinanceSnapshot = useCallback((value: unknown, remoteTimestamp?: string) => {
-    const snapshot = normalizeFinanceSnapshot(value);
-    pendingRemoteTimestampRef.current = remoteTimestamp || null;
-    if (remoteTimestamp) {
-      localStorage.setItem(FINANCE_DATA_UPDATED_AT_KEY, remoteTimestamp);
-    }
-    setAccounts(snapshot.accounts);
-    setTransactions(snapshot.transactions);
-    setPayments(snapshot.payments);
-    setGoals(snapshot.goals);
-    setPurchases(snapshot.purchases);
-    setCategories(snapshot.categories);
-    setSalary(snapshot.salary);
-  }, []);
+    localStorage.setItem('vibe_user_settings', JSON.stringify(userSettings));
+  }, [userSettings]);
 
   useEffect(() => {
     if (!userId || !supabase) {
@@ -290,102 +517,94 @@ export function useFinanceStore(userId: string | null = null) {
     }
 
     let active = true;
-    let channel: ReturnType<typeof supabase.channel> | null = null;
     setSyncReady(false);
     setSyncStatus('loading');
     setSyncError(null);
 
-    const loadFinanceData = async () => {
-      const { data: remoteRecord, error } = await supabase
-        .from('finance_data')
-        .select('data, updated_at')
-        .eq('user_id', userId)
-        .maybeSingle();
-
-      if (error) throw error;
+    const loadUserData = async () => {
+      const [
+        accountRows,
+        categoryRows,
+        transactionRows,
+        goalRows,
+        paymentRows,
+        purchaseRows,
+        settingsResult,
+      ] = await Promise.all([
+        fetchUserRows('accounts', userId),
+        fetchUserRows('categories', userId),
+        fetchUserRows('transactions', userId),
+        fetchUserRows('goals', userId),
+        fetchUserRows('payment_plans', userId),
+        fetchUserRows('purchases', userId),
+        supabase.from('user_settings').select('*').eq('user_id', userId).maybeSingle(),
+      ]);
+      if (settingsResult.error) throw settingsResult.error;
       if (!active) return;
 
+      const remoteAccounts = accountRows.map(mapAccountRow);
+      const remoteCategories = categoryRows.map(mapCategoryRow);
+      const remoteTransactions = transactionRows.map(mapTransactionRow);
+      const remoteGoals = goalRows.map(mapGoalRow);
+      const remotePayments = paymentRows.map(mapPaymentRow);
+      const remotePurchases = purchaseRows.map(mapPurchaseRow);
+      const remoteSettingsRow = settingsResult.data as DatabaseRow | null;
+      const remoteSettings = remoteSettingsRow ? mapUserSettingsRow(remoteSettingsRow) : null;
+      const remoteSalary = remoteSettingsRow ? asNumber(remoteSettingsRow.monthly_salary) : null;
       const localOwner = localStorage.getItem(FINANCE_DATA_SYNC_USER_KEY);
       const canUseLocalData = !localOwner || localOwner === userId;
-      const localSnapshot = canUseLocalData
-        ? financeSnapshotRef.current
-        : {
-            accounts: [],
-            transactions: [],
-            payments: [],
-            goals: [],
-            purchases: [],
-            categories: defaultCategories,
-            salary: 0,
-          };
-      const localTimestamp = canUseLocalData
-        ? localStorage.getItem(FINANCE_DATA_UPDATED_AT_KEY)
-        : null;
-      const remoteNeedsGoalMigration = remoteRecord ? needsGoalMigration(remoteRecord.data) : false;
-      const remoteSnapshot = remoteRecord ? normalizeFinanceSnapshot(remoteRecord.data) : null;
-      const remoteTimestamp = remoteRecord?.updated_at || null;
-      let resolvedSnapshot = localSnapshot;
-      let remoteIsLatest = false;
+      const localData = financeDataRef.current;
+      const localAccounts = canUseLocalData ? localData.accounts : [];
+      const localTransactions = canUseLocalData ? localData.transactions : [];
+      const localCategories = canUseLocalData ? localData.categories : defaultCategories;
+      const localGoals = canUseLocalData ? localData.goals : [];
+      const localPayments = canUseLocalData ? localData.payments : [];
+      const localPurchases = canUseLocalData ? localData.purchases : [];
+      const resolvedAccounts = mergeRemoteById(localAccounts, remoteAccounts);
+      const resolvedTransactions = mergeRemoteById(localTransactions, remoteTransactions);
+      const resolvedCategories = mergeRemoteById(localCategories, remoteCategories);
+      const resolvedGoals = mergeRemoteById(localGoals, remoteGoals).map(migrateGoal);
+      const resolvedPayments = mergeRemoteById(localPayments, remotePayments);
+      const resolvedPurchases = mergeRemoteById(localPurchases, remotePurchases);
+      const resolvedSettings = remoteSettings || (canUseLocalData ? localData.userSettings : {
+        currency: 'RUB' as CurrencyCode,
+        language: 'ru' as const,
+        customBankOrder: [],
+        uiPreferences: {},
+      });
+      const resolvedSalary = remoteSalary ?? (canUseLocalData ? localData.salary : 0);
 
-      if (remoteSnapshot && remoteTimestamp && localTimestamp) {
-        remoteIsLatest = Date.parse(remoteTimestamp) >= Date.parse(localTimestamp);
-        resolvedSnapshot = remoteIsLatest ? remoteSnapshot : localSnapshot;
-      } else if (remoteSnapshot) {
-        remoteIsLatest = !canUseLocalData;
-        resolvedSnapshot = canUseLocalData
-          ? mergeFinanceSnapshots(localSnapshot, remoteSnapshot)
-          : remoteSnapshot;
-      }
-
-      lastSyncedSignatureRef.current = remoteSnapshot && !remoteNeedsGoalMigration
-        ? JSON.stringify(remoteSnapshot)
-        : null;
+      lastSyncedSignaturesRef.current = {
+        accounts: JSON.stringify(remoteAccounts),
+        categories: JSON.stringify(remoteCategories),
+        transactions: JSON.stringify(remoteTransactions),
+        goals: JSON.stringify(remoteGoals),
+        payments: JSON.stringify(remotePayments),
+        purchases: JSON.stringify(remotePurchases),
+        settings: remoteSettingsRow ? JSON.stringify({ settings: remoteSettings, salary: remoteSalary }) : null,
+      };
+      lastSyncedIdsRef.current = {
+        accounts: remoteAccounts.map(item => item.id),
+        categories: remoteCategories.map(item => item.id),
+        transactions: remoteTransactions.map(item => item.id),
+        goals: remoteGoals.map(item => item.id),
+        payments: remotePayments.map(item => item.id),
+        purchases: remotePurchases.map(item => item.id),
+      };
       localStorage.setItem(FINANCE_DATA_SYNC_USER_KEY, userId);
-      applyFinanceSnapshot(
-        resolvedSnapshot,
-        remoteIsLatest ? remoteTimestamp || undefined : undefined,
-      );
-      if (remoteIsLatest && remoteTimestamp) {
-        localStorage.setItem(FINANCE_DATA_UPDATED_AT_KEY, remoteTimestamp);
-      }
+      setAccounts(resolvedAccounts);
+      setTransactions(resolvedTransactions);
+      setCategories(resolvedCategories);
+      setGoals(resolvedGoals);
+      setPayments(resolvedPayments);
+      setPurchases(resolvedPurchases);
+      setUserSettings(resolvedSettings);
+      setSalary(resolvedSalary);
       setSyncReady(true);
-      setSyncStatus(remoteIsLatest && !remoteNeedsGoalMigration ? 'synced' : 'saving');
-
-      channel = supabase
-        .channel(`finance_data:${userId}`)
-        .on(
-          'postgres_changes',
-          {
-            event: '*',
-            schema: 'public',
-            table: 'finance_data',
-            filter: `user_id=eq.${userId}`,
-          },
-          payload => {
-            if (!active || payload.eventType === 'DELETE') return;
-            const record = payload.new as { data?: unknown; updated_at?: string };
-            if (!record.data || !record.updated_at) return;
-
-            const currentTimestamp = localStorage.getItem(FINANCE_DATA_UPDATED_AT_KEY);
-            if (currentTimestamp && Date.parse(record.updated_at) <= Date.parse(currentTimestamp)) return;
-
-            const remoteNeedsGoalMigration = needsGoalMigration(record.data);
-            const remoteData = normalizeFinanceSnapshot(record.data);
-            lastSyncedSignatureRef.current = remoteNeedsGoalMigration ? null : JSON.stringify(remoteData);
-            applyFinanceSnapshot(remoteData, record.updated_at);
-            setSyncStatus(remoteNeedsGoalMigration ? 'saving' : 'synced');
-            setSyncError(null);
-          },
-        )
-        .subscribe(status => {
-          if (active && (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT')) {
-            setSyncStatus('error');
-            setSyncError('Realtime sync is unavailable. Check the finance_data table publication and connection.');
-          }
-        });
+      setSyncStatus('synced');
     };
 
-    loadFinanceData().catch(error => {
+    loadUserData().catch(error => {
       if (!active) return;
       setSyncStatus('error');
       setSyncError(error instanceof Error ? error.message : String(error));
@@ -393,70 +612,96 @@ export function useFinanceStore(userId: string | null = null) {
 
     return () => {
       active = false;
-      if (channel) void supabase.removeChannel(channel);
     };
-  }, [userId, syncRetry, applyFinanceSnapshot]);
+  }, [userId, syncRetry]);
 
   useEffect(() => {
     if (!userId || !supabase || !syncReady) return;
-    if (financeSignature === lastSyncedSignatureRef.current) return;
+
+    const signatures = {
+      accounts: JSON.stringify(accounts),
+      categories: JSON.stringify(categories),
+      transactions: JSON.stringify(transactions),
+      goals: JSON.stringify(goals),
+      payments: JSON.stringify(payments),
+      purchases: JSON.stringify(purchases),
+      settings: JSON.stringify({ settings: userSettings, salary }),
+    };
+    const changed = Object.keys(signatures).filter(key =>
+      signatures[key as keyof typeof signatures] !== lastSyncedSignaturesRef.current[key]
+    );
+    if (changed.length === 0) return;
 
     let active = true;
-    const snapshotToSave = financeSnapshot;
-    const signatureToSave = financeSignature;
     const timeoutId = window.setTimeout(async () => {
       setSyncStatus('saving');
       setSyncError(null);
 
       try {
-        const { data: remoteRecord, error: readError } = await supabase
-          .from('finance_data')
-          .select('data, updated_at')
-          .eq('user_id', userId)
-          .maybeSingle();
-        if (readError) throw readError;
-        if (!active) return;
+        const currentIds = {
+          accounts: accounts.map(item => item.id),
+          categories: categories.map(item => item.id),
+          transactions: transactions.map(item => item.id),
+          goals: goals.map(item => item.id),
+          payments: payments.map(item => item.id),
+          purchases: purchases.map(item => item.id),
+        };
+        const changedSet = new Set(changed);
 
-        const localTimestamp = localStorage.getItem(FINANCE_DATA_UPDATED_AT_KEY);
-        if (
-          remoteRecord?.updated_at &&
-          localTimestamp &&
-          Date.parse(remoteRecord.updated_at) > Date.parse(localTimestamp)
-        ) {
-          const remoteSnapshot = normalizeFinanceSnapshot(remoteRecord.data);
-          lastSyncedSignatureRef.current = JSON.stringify(remoteSnapshot);
-          applyFinanceSnapshot(remoteSnapshot, remoteRecord.updated_at);
-          setSyncStatus('synced');
-          return;
-        }
-
-        const updatedAt = new Date().toISOString();
-        const { data: saved, error: saveError } = await supabase.rpc('save_finance_data', {
-          p_data: snapshotToSave,
-          p_updated_at: updatedAt,
-        });
-        if (saveError) throw saveError;
-        if (!active) return;
-
-        if (!saved) {
-          const { data: latestRecord, error: latestError } = await supabase
-            .from('finance_data')
-            .select('data, updated_at')
+        const upsertRows = async (tableName: string, rows: DatabaseRow[], onConflict = 'id') => {
+          if (rows.length === 0) return;
+          const { error } = await supabase
+            .from(tableName)
+            .upsert(rows, { onConflict });
+          if (error) throw error;
+        };
+        const deleteMissingRows = async (tableName: string, key: string, ids: string[]) => {
+          const removedIds = (lastSyncedIdsRef.current[key] || []).filter(id => !ids.includes(id));
+          if (removedIds.length === 0) return;
+          const { error } = await supabase
+            .from(tableName)
+            .delete()
             .eq('user_id', userId)
-            .maybeSingle();
-          if (latestError) throw latestError;
-          if (!latestRecord) throw new Error('Supabase rejected the finance data update without a newer row.');
-          if (!active) return;
+            .in('id', removedIds);
+          if (error) throw error;
+        };
 
-          const latestSnapshot = normalizeFinanceSnapshot(latestRecord.data);
-          lastSyncedSignatureRef.current = JSON.stringify(latestSnapshot);
-          applyFinanceSnapshot(latestSnapshot, latestRecord.updated_at);
-          setSyncStatus('synced');
-          return;
+        if (changedSet.has('categories')) {
+          await upsertRows('categories', categories.map(item => mapCategoryToRow(item, userId)), 'user_id,id');
+        }
+        if (changedSet.has('accounts')) {
+          await upsertRows('accounts', accounts.map(item => mapAccountToRow(item, userId)));
+        }
+        if (changedSet.has('transactions')) {
+          await upsertRows('transactions', transactions.map(item => mapTransactionToRow(item, userId)));
+        }
+        if (changedSet.has('goals')) {
+          await upsertRows('goals', goals.map(item => mapGoalToRow(item, userId)));
+        }
+        if (changedSet.has('payments')) {
+          await upsertRows('payment_plans', payments.map(item => mapPaymentToRow(item, userId)));
+        }
+        if (changedSet.has('purchases')) {
+          await upsertRows('purchases', purchases.map(item => mapPurchaseToRow(item, userId)));
+        }
+        if (changedSet.has('settings')) {
+          await upsertRows('user_settings', [mapUserSettingsToRow(userSettings, salary, userId)], 'user_id');
         }
 
-        localStorage.setItem(FINANCE_DATA_UPDATED_AT_KEY, updatedAt);
-        lastSyncedSignatureRef.current = signatureToSave;
+        // Remove dependents before accounts/categories because the database enforces foreign keys.
+        if (changedSet.has('transactions')) await deleteMissingRows('transactions', 'transactions', currentIds.transactions);
+        if (changedSet.has('goals')) await deleteMissingRows('goals', 'goals', currentIds.goals);
+        if (changedSet.has('payments')) await deleteMissingRows('payment_plans', 'payments', currentIds.payments);
+        if (changedSet.has('purchases')) await deleteMissingRows('purchases', 'purchases', currentIds.purchases);
+        if (changedSet.has('categories')) await deleteMissingRows('categories', 'categories', currentIds.categories);
+        if (changedSet.has('accounts')) await deleteMissingRows('accounts', 'accounts', currentIds.accounts);
+        if (!active) return;
+
+        changed.forEach(key => {
+          lastSyncedSignaturesRef.current[key] = signatures[key as keyof typeof signatures];
+          lastSyncedIdsRef.current[key] = currentIds[key as keyof typeof currentIds] || [];
+        });
+        localStorage.setItem(FINANCE_DATA_SYNC_USER_KEY, userId);
         setSyncStatus('synced');
       } catch (error) {
         if (!active) return;
@@ -472,7 +717,6 @@ export function useFinanceStore(userId: string | null = null) {
   }, [
     userId,
     syncReady,
-    financeSignature,
     accounts,
     transactions,
     payments,
@@ -480,8 +724,109 @@ export function useFinanceStore(userId: string | null = null) {
     purchases,
     categories,
     salary,
-    applyFinanceSnapshot,
+    userSettings,
   ]);
+
+  useEffect(() => {
+    if (!userId || !supabase || !syncReady) return;
+
+    let active = true;
+    const channel = supabase.channel(`normalized-finance:${userId}`);
+
+    const reportRealtimeError = (error: unknown) => {
+      if (!active) return;
+      setSyncStatus('error');
+      setSyncError(error instanceof Error ? error.message : String(error));
+    };
+
+    const listenToTable = <T extends { id: string }>(
+      tableName: string,
+      mapRow: (row: DatabaseRow) => T,
+      setItems: (value: T[] | ((previous: T[]) => T[])) => void,
+    ) => {
+      channel.on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: tableName, filter: `user_id=eq.${userId}` },
+        payload => {
+          if (!active) return;
+          if (payload.eventType === 'DELETE') {
+            fetchUserRows(tableName, userId)
+              .then(rows => {
+                if (active) setItems(rows.map(mapRow));
+              })
+              .catch(reportRealtimeError);
+            return;
+          }
+
+          const row = payload.new as DatabaseRow;
+          if (row.user_id !== userId) return;
+          const item = mapRow(row);
+          setItems(previous => {
+            const existingIndex = previous.findIndex(existing => existing.id === item.id);
+            return existingIndex < 0
+              ? [...previous, item]
+              : previous.map(existing => existing.id === item.id ? item : existing);
+          });
+        },
+      );
+    };
+
+    listenToTable('accounts', mapAccountRow, setAccounts);
+    listenToTable('categories', mapCategoryRow, setCategories);
+    listenToTable('transactions', mapTransactionRow, setTransactions);
+    listenToTable('goals', mapGoalRow, setGoals);
+    listenToTable('payment_plans', mapPaymentRow, setPayments);
+    listenToTable('purchases', mapPurchaseRow, setPurchases);
+
+    channel.on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'user_settings', filter: `user_id=eq.${userId}` },
+      payload => {
+        if (!active) return;
+        if (payload.eventType === 'DELETE') {
+          supabase.from('user_settings').select('*').eq('user_id', userId).maybeSingle()
+            .then(({ data, error }) => {
+              if (error) {
+                reportRealtimeError(error);
+                return;
+              }
+              if (!active) return;
+              if (!data) {
+                setUserSettings({
+                  currency: 'RUB',
+                  language: 'ru',
+                  customBankOrder: [],
+                  uiPreferences: {},
+                });
+                setSalary(0);
+                return;
+              }
+              const row = data as DatabaseRow;
+              setUserSettings(mapUserSettingsRow(row));
+              setSalary(asNumber(row.monthly_salary));
+            }, reportRealtimeError);
+          return;
+        }
+
+        const row = payload.new as DatabaseRow;
+        if (row.user_id !== userId) return;
+        setUserSettings(mapUserSettingsRow(row));
+        setSalary(asNumber(row.monthly_salary));
+      },
+    );
+
+    channel.subscribe(status => {
+      if (active && (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT')) {
+        setSyncStatus('error');
+        setSyncError('Realtime sync is unavailable. Check the Supabase publication and connection.');
+      }
+    });
+
+    return () => {
+      active = false;
+      void supabase.removeChannel(channel);
+    };
+  }, [userId, syncReady]);
 
   const addAccount = (account: Omit<Account, 'id'>) => {
     setAccounts([...accounts, { ...account, id: crypto.randomUUID() }]);
@@ -493,6 +838,13 @@ export function useFinanceStore(userId: string | null = null) {
 
   const removeAccount = (id: string) => {
     setAccounts(accounts.filter(a => a.id !== id));
+    setTransactions(items => items.filter(transaction => transaction.accountId !== id));
+    setGoals(items => items.map(goal => goal.linkedAccountId === id
+      ? { ...goal, linkedAccountId: undefined }
+      : goal));
+    setPayments(items => items.map(payment => payment.accountId === id
+      ? { ...payment, accountId: undefined }
+      : payment));
   };
 
   const addPayment = (payment: Omit<Payment, 'id'>) => {
@@ -774,6 +1126,20 @@ export function useFinanceStore(userId: string | null = null) {
       }
     }
 
+    if (payload.accounts && mode === 'replace') {
+      const availableAccountIds = new Set(nextAccounts.map(account => account.id));
+      nextTransactions = nextTransactions.filter(transaction => availableAccountIds.has(transaction.accountId));
+      nextGoals = nextGoals.map(goal => goal.linkedAccountId && !availableAccountIds.has(goal.linkedAccountId)
+        ? { ...goal, linkedAccountId: undefined }
+        : goal);
+      nextPayments = nextPayments.map(payment => payment.accountId && !availableAccountIds.has(payment.accountId)
+        ? { ...payment, accountId: undefined }
+        : payment);
+      setTransactions(nextTransactions);
+      setGoals(nextGoals);
+      setPayments(nextPayments);
+    }
+
     return stats;
   };
 
@@ -798,7 +1164,21 @@ export function useFinanceStore(userId: string | null = null) {
     };
 
     if (opts.resetAccounts) {
+      const deletedAccountIds = new Set(accounts.map(account => account.id));
       setAccounts([]);
+      setTransactions(items => opts.resetTransactions
+        ? items
+        : items.filter(transaction => !deletedAccountIds.has(transaction.accountId)));
+      setGoals(items => opts.resetGoals
+        ? items
+        : items.map(goal => goal.linkedAccountId && deletedAccountIds.has(goal.linkedAccountId)
+          ? { ...goal, linkedAccountId: undefined }
+          : goal));
+      setPayments(items => opts.resetPayments
+        ? items
+        : items.map(payment => payment.accountId && deletedAccountIds.has(payment.accountId)
+          ? { ...payment, accountId: undefined }
+          : payment));
       try { localStorage.removeItem('vibe_accounts'); } catch {}
     }
     if (opts.resetTransactions) {
@@ -829,6 +1209,7 @@ export function useFinanceStore(userId: string | null = null) {
 
   return {
     salary, setSalary,
+    userSettings, setUserSettings,
     accounts, setAccounts, addAccount, editAccount, removeAccount,
     payments, setPayments, addPayment, editPayment, removePayment, togglePaymentActive,
     goals, setGoals, addGoal, editGoal, removeGoal,

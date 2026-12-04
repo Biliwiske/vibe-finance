@@ -1,11 +1,21 @@
 export type AccountType = 'checking' | 'credit' | 'savings' | 'deposit' | 'cash' | 'crypto' | 'debt';
 export type CurrencyCode = 'USD' | 'EUR' | 'RUB' | 'GBP';
 export type Recurrence = 'none' | 'weekly' | 'monthly' | 'yearly';
+export type UserSettings = {
+  currency: CurrencyCode;
+  language: 'en' | 'ru';
+  customBankOrder: string[];
+  uiPreferences: Record<string, unknown>;
+};
 
 export type Account = {
   id: string;
   name: string;
   balance: number;
+  bankName?: string;
+  endDate?: string;
+  capitalizationEnabled?: boolean;
+  isArchived?: boolean;
   creditLimit?: number; // Maximum limit for credit cards
   gracePeriodDays?: number; // Interest-free days (e.g. 100 days)
   gracePeriodEndDate?: string;
@@ -38,6 +48,8 @@ export type Goal = {
   targetAmount: number;
   monthlyContribution: number;
   savedAmount: number;
+  linkedAccountId?: string;
+  deadline?: string;
   createdAt?: string;
   startingSavedAmount?: number;
 };
