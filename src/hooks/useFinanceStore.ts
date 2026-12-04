@@ -27,7 +27,12 @@ function migrateGoal(goal: Goal): Goal {
     ? goal.startingSavedAmount
     : goal.savedAmount;
 
-  return { ...goal, createdAt, startingSavedAmount };
+  return {
+    ...goal,
+    createdAt,
+    startingSavedAmount,
+    syncWithAccount: goal.syncWithAccount === true,
+  };
 }
 
 function asString(value: unknown): string | undefined {
@@ -171,6 +176,7 @@ function mapGoalRow(row: DatabaseRow): Goal {
     startingSavedAmount: asNumber(row.starting_saved_amount),
     createdAt: String(row.created_at),
     linkedAccountId: asString(row.linked_account_id),
+    syncWithAccount: row.sync_with_account === true,
     deadline: asDateOnly(row.deadline),
   });
 }
@@ -187,6 +193,7 @@ function mapGoalToRow(goal: Goal, userId: string): DatabaseRow {
     created_at: goal.createdAt ?? new Date().toISOString(),
     deadline: goal.deadline ?? null,
     linked_account_id: goal.linkedAccountId ?? null,
+    sync_with_account: goal.syncWithAccount ?? false,
   };
 }
 
@@ -499,6 +506,27 @@ export function useFinanceStore(userId: string | null = null) {
   useEffect(() => {
     localStorage.setItem('vibe_goals', JSON.stringify(goals));
   }, [goals]);
+
+  useEffect(() => {
+    if (userId && !syncReady) return;
+
+    let hasChanges = false;
+    const updatedGoals = goals.map(goal => {
+      if (!goal.syncWithAccount) return goal;
+      const linkedAccount = accounts.find(account => account.id === goal.linkedAccountId);
+      if (!linkedAccount) {
+        hasChanges = true;
+        return { ...goal, linkedAccountId: undefined, syncWithAccount: false };
+      }
+
+      const savedAmount = Math.max(0, linkedAccount.balance);
+      if (goal.savedAmount === savedAmount) return goal;
+      hasChanges = true;
+      return { ...goal, savedAmount };
+    });
+
+    if (hasChanges) setGoals(updatedGoals);
+  }, [accounts, goals, syncReady, userId]);
 
   useEffect(() => {
     localStorage.setItem('vibe_salary', salary.toString());
@@ -840,7 +868,7 @@ export function useFinanceStore(userId: string | null = null) {
     setAccounts(accounts.filter(a => a.id !== id));
     setTransactions(items => items.filter(transaction => transaction.accountId !== id));
     setGoals(items => items.map(goal => goal.linkedAccountId === id
-      ? { ...goal, linkedAccountId: undefined }
+      ? { ...goal, linkedAccountId: undefined, syncWithAccount: false }
       : goal));
     setPayments(items => items.map(payment => payment.accountId === id
       ? { ...payment, accountId: undefined }
@@ -1130,7 +1158,7 @@ export function useFinanceStore(userId: string | null = null) {
       const availableAccountIds = new Set(nextAccounts.map(account => account.id));
       nextTransactions = nextTransactions.filter(transaction => availableAccountIds.has(transaction.accountId));
       nextGoals = nextGoals.map(goal => goal.linkedAccountId && !availableAccountIds.has(goal.linkedAccountId)
-        ? { ...goal, linkedAccountId: undefined }
+        ? { ...goal, linkedAccountId: undefined, syncWithAccount: false }
         : goal);
       nextPayments = nextPayments.map(payment => payment.accountId && !availableAccountIds.has(payment.accountId)
         ? { ...payment, accountId: undefined }
@@ -1172,7 +1200,7 @@ export function useFinanceStore(userId: string | null = null) {
       setGoals(items => opts.resetGoals
         ? items
         : items.map(goal => goal.linkedAccountId && deletedAccountIds.has(goal.linkedAccountId)
-          ? { ...goal, linkedAccountId: undefined }
+          ? { ...goal, linkedAccountId: undefined, syncWithAccount: false }
           : goal));
       setPayments(items => opts.resetPayments
         ? items

@@ -3,8 +3,8 @@ import { useFinanceStore } from './hooks/useFinanceStore';
 import { useSettingsStore } from './hooks/useSettingsStore';
 import { useTranslation, TxKey } from './i18n';
 import { motion, AnimatePresence } from 'motion/react';
-import { Plus, Building2, Tag, ArrowUpCircle, ArrowDownCircle, Search, Trash2, Wallet, CalendarDays, TrendingUp, CheckCircle2, Circle, Calculator, PiggyBank, Pencil, Landmark, Banknote, Bitcoin, CreditCard, Briefcase, Percent, Handshake, Repeat, Target, Bell, Download, Upload, ShoppingBag, LayoutDashboard, X, ShieldCheck, Zap, ArrowUpRight, ArrowDownRight, Compass, SlidersHorizontal, Filter, ChevronDown, ChevronLeft, ChevronRight, Calendar, BarChart3, PieChart as PieChartIcon, Check, RefreshCw, ArrowUpDown, ArrowDownWideNarrow, ArrowUpNarrowWide, ArrowRight, Layers, Sparkles, Clock, LogOut } from 'lucide-react';
-import { Account, Payment, Goal, AccountType, Recurrence } from './types';
+import { Plus, Building2, Tag, ArrowUpCircle, ArrowDownCircle, Search, Trash2, Wallet, CalendarDays, TrendingUp, CheckCircle2, Circle, Calculator, PiggyBank, Pencil, Landmark, Banknote, Bitcoin, CreditCard, Briefcase, Percent, Handshake, Repeat, Target, Bell, Download, Upload, ShoppingBag, LayoutDashboard, X, ShieldCheck, Zap, ArrowUpRight, ArrowDownRight, Compass, SlidersHorizontal, Filter, ChevronDown, ChevronLeft, ChevronRight, Calendar, BarChart3, PieChart as PieChartIcon, Check, RefreshCw, ArrowUpDown, ArrowDownWideNarrow, ArrowUpNarrowWide, ArrowRight, Layers, Sparkles, Clock, LogOut, GripVertical } from 'lucide-react';
+import { Account, Payment, Goal, AccountType, CurrencyCode, Recurrence, UserSettings } from './types';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend, BarChart, Bar, XAxis, YAxis, CartesianGrid, AreaChart, Area } from 'recharts';
 import { NewTransactionForm as TransactionForm, CategoryForm, BankSelectorModal, FULL_BANKS, IconMap, CATEGORY_COLORS, getCategoryMeta } from './TransactionForms';
 import { ExportModal } from './ExportModal';
@@ -921,7 +921,7 @@ function TransactionManager({ transactions, categories, accounts, onAdd, onEdit,
                   </label>
                   <div className="grid grid-cols-2 gap-1.5">
                     <input 
-                      type="number" 
+                      type="number"
                       placeholder={lang === 'ru' ? 'От ₽' : 'Min'}
                       value={minAmount}
                       onChange={(e) => setMinAmount(e.target.value)}
@@ -1249,6 +1249,7 @@ export default function App() {
   const { language, setLanguage, currency, setCurrency } = useSettingsStore();
   const {
     salary, setSalary,
+    userSettings, setUserSettings,
     accounts, addAccount, editAccount, removeAccount,
     payments, addPayment, editPayment, removePayment, togglePaymentActive,
     goals, addGoal, editGoal, removeGoal,
@@ -1672,6 +1673,8 @@ export default function App() {
             >
               <AccountManager 
                 accounts={accounts} 
+                userSettings={userSettings}
+                setUserSettings={setUserSettings}
                 onAdd={addAccount} 
                 onEdit={editAccount} 
                 onRemove={removeAccount} 
@@ -1681,6 +1684,7 @@ export default function App() {
               />
               <GoalManager
                 goals={goals}
+                accounts={accounts}
                 onAdd={addGoal}
                 onEdit={editGoal}
                 onRemove={removeGoal}
@@ -3306,8 +3310,8 @@ function PurchaseForm({
             onChange={e => setName(e.target.value)}
             className="bg-[#0d1117] border border-[#30363d] rounded-xl px-4 py-2.5 outline-none focus:border-emerald-500/50 transition-colors placeholder:text-neutral-600 w-full text-neutral-200"
           />
-          <input 
-            type="number" 
+          <input
+            type="number"
             step="0.01"
             placeholder={t('amount')} 
             value={amount} 
@@ -3436,8 +3440,21 @@ function PurchaseManager({ purchases, onAdd, onEdit, onRemove, t, currency, lang
 
 function GoalForm({ 
   isNew, name, setName, targetAmount, setTargetAmount, monthlyContribution, setMonthlyContribution, savedAmount, setSavedAmount,
-  cancel, handleSubmit, onRemove, t 
+  linkedAccountId, setLinkedAccountId, syncWithAccount, setSyncWithAccount, accounts,
+  cancel, handleSubmit, onRemove, t, lang
 }: any) {
+  const targetValue = parseFloat(targetAmount) || 0;
+  const savedValue = parseFloat(savedAmount) || 0;
+  const monthlyValue = parseFloat(monthlyContribution) || 0;
+  const remaining = Math.max(0, targetValue - savedValue);
+  const estimate = targetValue <= 0
+    ? ''
+    : remaining === 0
+      ? t('goal_reached')
+      : monthlyValue > 0
+        ? `~${formatMonthDuration(Math.ceil(remaining / monthlyValue), lang)}`
+        : (lang === 'ru' ? 'Укажите ежемесячный взнос для расчёта срока' : 'Enter a monthly contribution to estimate the time');
+
   return (
     <Modal title={isNew ? t('add_goal') : t('edit_goal')} onClose={cancel}>
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
@@ -3449,7 +3466,7 @@ function GoalForm({
           onChange={e => setName(e.target.value)}
           className="bg-[#0d1117] border border-[#30363d] rounded-xl px-4 py-2.5 outline-none focus:border-emerald-500/50 transition-colors placeholder:text-neutral-600 w-full text-neutral-200"
         />
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3">
           <input 
             type="number" 
             step="0.01"
@@ -3458,23 +3475,77 @@ function GoalForm({
             onChange={e => setTargetAmount(e.target.value)}
             className="bg-[#0d1117] border border-[#30363d] rounded-xl px-4 py-2.5 outline-none focus:border-emerald-500/50 transition-colors placeholder:text-neutral-600 w-full text-neutral-200"
           />
+          <label className="flex flex-col gap-1.5 text-xs text-neutral-400">
+            <span>{lang === 'ru' ? 'Счёт-источник' : 'Source account'}</span>
+            <select
+              value={linkedAccountId || ''}
+              onChange={e => {
+                const nextAccountId = e.target.value;
+                setLinkedAccountId(nextAccountId);
+                if (!nextAccountId) setSyncWithAccount(false);
+              }}
+              className="w-full rounded-xl border border-[#30363d] bg-[#0d1117] px-4 py-2.5 text-sm text-neutral-200 outline-none transition-colors focus:border-emerald-500/50"
+            >
+              <option value="">{lang === 'ru' ? 'Без привязки' : 'No account linked'}</option>
+              {accounts.map((account: Account) => {
+                const bankName = account.bankName || FULL_BANKS.find(bank => bank.id === account.bank)?.name;
+                const typeName = getProductTypeMeta(account.type, lang).label;
+                return (
+                  <option key={account.id} value={account.id}>
+                    {account.name}{bankName ? ` — ${bankName}` : ''} · {typeName}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+        </div>
+        {linkedAccountId && (
+          <label className="flex items-center gap-2.5 rounded-xl border border-[#30363d] bg-[#0d1117]/70 px-3.5 py-3 text-sm text-neutral-300">
+            <input
+              type="checkbox"
+              checked={syncWithAccount}
+              onChange={e => {
+                const shouldSync = e.target.checked;
+                setSyncWithAccount(shouldSync);
+                if (shouldSync) {
+                  const linkedAccount = accounts.find((account: Account) => account.id === linkedAccountId);
+                  if (linkedAccount) setSavedAmount(Math.max(0, linkedAccount.balance).toString());
+                }
+              }}
+              className="h-4 w-4 accent-emerald-500"
+            />
+            <span>{lang === 'ru' ? 'Синхронизировать с балансом счёта' : 'Sync with account balance'}</span>
+          </label>
+        )}
+        <div className="grid grid-cols-2 gap-3">
           <input 
             type="number" 
             step="0.01"
             placeholder={t('saved_amount')} 
             value={savedAmount} 
             onChange={e => setSavedAmount(e.target.value)}
-            className="bg-[#0d1117] border border-[#30363d] rounded-xl px-4 py-2.5 outline-none focus:border-emerald-500/50 transition-colors placeholder:text-neutral-600 w-full text-neutral-200"
+            readOnly={Boolean(linkedAccountId && syncWithAccount)}
+            className={`w-full rounded-xl border border-[#30363d] bg-[#0d1117] px-4 py-2.5 text-neutral-200 outline-none transition-colors placeholder:text-neutral-600 focus:border-emerald-500/50 ${linkedAccountId && syncWithAccount ? 'cursor-not-allowed opacity-60' : ''}`}
           />
+          <div className="flex flex-col gap-1.5">
+            <input
+              type="number"
+              step="0.01"
+              placeholder={t('monthly_contribution')}
+              value={monthlyContribution}
+              onChange={e => setMonthlyContribution(e.target.value)}
+              className="w-full rounded-xl border border-[#30363d] bg-[#0d1117] px-4 py-2.5 text-neutral-200 outline-none transition-colors placeholder:text-neutral-600 focus:border-emerald-500/50"
+            />
+            <span className="text-[10px] text-neutral-500">
+              {lang === 'ru' ? 'Откладывать в месяц' : 'Monthly contribution'}
+            </span>
+          </div>
         </div>
-        <input 
-          type="number" 
-          step="0.01"
-          placeholder={t('monthly_contribution')} 
-          value={monthlyContribution} 
-          onChange={e => setMonthlyContribution(e.target.value)}
-          className="bg-[#0d1117] border border-[#30363d] rounded-xl px-4 py-2.5 outline-none focus:border-emerald-500/50 transition-colors placeholder:text-neutral-600 w-full text-neutral-200"
-        />
+        {estimate && (
+          <p aria-live="polite" className="rounded-lg border border-emerald-900/40 bg-emerald-950/20 px-3 py-2 text-xs text-emerald-300">
+            {lang === 'ru' ? 'Предполагаемый срок:' : 'Estimated time:'} {estimate}
+          </p>
+        )}
         <div className="flex gap-3 justify-end mt-2 pt-4 border-t border-[#30363d]/50">
           {!isNew && (
             <button type="button" onClick={onRemove} className="px-4 py-2.5 text-sm font-medium text-red-400 hover:text-red-300 transition-colors mr-auto flex items-center gap-1.5"><Trash2 className="w-4 h-4"/> {t('cancel') === 'Cancel' ? 'Delete' : 'Удалить'}</button>
@@ -3487,7 +3558,7 @@ function GoalForm({
   )
 }
 
-function GoalManager({ goals, onAdd, onEdit, onRemove, t, currency, lang, freeCash }: any) {
+function GoalManager({ goals, accounts, onAdd, onEdit, onRemove, t, currency, lang, freeCash }: any) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [calcId, setCalcId] = useState<string | null>(null);
   const [calcAmount, setCalcAmount] = useState('');
@@ -3495,6 +3566,23 @@ function GoalManager({ goals, onAdd, onEdit, onRemove, t, currency, lang, freeCa
   const [targetAmount, setTargetAmount] = useState('');
   const [monthlyContribution, setMonthlyContribution] = useState('');
   const [savedAmount, setSavedAmount] = useState('');
+  const [linkedAccountId, setLinkedAccountId] = useState('');
+  const [syncWithAccount, setSyncWithAccount] = useState(false);
+
+  React.useEffect(() => {
+    if (!syncWithAccount) return;
+    const linkedAccount = accounts.find((account: Account) => account.id === linkedAccountId);
+    if (!linkedAccount) {
+      setLinkedAccountId('');
+      setSyncWithAccount(false);
+      return;
+    }
+
+    const syncedAmount = Math.max(0, linkedAccount.balance);
+    setSavedAmount(current => (
+      Number(current) === syncedAmount ? current : syncedAmount.toString()
+    ));
+  }, [accounts, linkedAccountId, syncWithAccount]);
 
   const startAdding = () => {
     setEditingId('new');
@@ -3502,6 +3590,8 @@ function GoalManager({ goals, onAdd, onEdit, onRemove, t, currency, lang, freeCa
     setTargetAmount('');
     setMonthlyContribution('');
     setSavedAmount('');
+    setLinkedAccountId('');
+    setSyncWithAccount(false);
   };
 
   const startEditing = (g: Goal) => {
@@ -3510,6 +3600,8 @@ function GoalManager({ goals, onAdd, onEdit, onRemove, t, currency, lang, freeCa
     setTargetAmount(g.targetAmount.toString());
     setMonthlyContribution(g.monthlyContribution.toString());
     setSavedAmount(g.savedAmount.toString());
+    setLinkedAccountId(g.linkedAccountId || '');
+    setSyncWithAccount(g.syncWithAccount === true);
   };
 
   const cancel = () => {
@@ -3527,12 +3619,18 @@ function GoalManager({ goals, onAdd, onEdit, onRemove, t, currency, lang, freeCa
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!name || !targetAmount || !monthlyContribution) return;
-    
+
+    const sourceAccount = accounts.find((account: Account) => account.id === linkedAccountId);
+    const shouldSyncWithAccount = Boolean(syncWithAccount && sourceAccount);
     const goalData = { 
       name, 
       targetAmount: parseFloat(targetAmount), 
       monthlyContribution: parseFloat(monthlyContribution),
-      savedAmount: parseFloat(savedAmount) || 0
+      savedAmount: shouldSyncWithAccount
+        ? Math.max(0, sourceAccount.balance)
+        : parseFloat(savedAmount) || 0,
+      linkedAccountId: sourceAccount ? linkedAccountId : undefined,
+      syncWithAccount: shouldSyncWithAccount,
     };
 
     if (editingId === 'new') {
@@ -3569,9 +3667,12 @@ function GoalManager({ goals, onAdd, onEdit, onRemove, t, currency, lang, freeCa
             targetAmount={targetAmount} setTargetAmount={setTargetAmount}
             monthlyContribution={monthlyContribution} setMonthlyContribution={setMonthlyContribution}
             savedAmount={savedAmount} setSavedAmount={setSavedAmount}
+            linkedAccountId={linkedAccountId} setLinkedAccountId={setLinkedAccountId}
+            syncWithAccount={syncWithAccount} setSyncWithAccount={setSyncWithAccount}
+            accounts={accounts}
             cancel={cancel} handleSubmit={handleSubmit} 
             onRemove={() => { if (editingId !== 'new') onRemove(editingId); cancel(); }} 
-            t={t}
+            t={t} lang={lang}
           />
         )}
       </AnimatePresence>
@@ -3583,15 +3684,21 @@ function GoalManager({ goals, onAdd, onEdit, onRemove, t, currency, lang, freeCa
           )}
           
           {goals.map((goal: Goal) => {
-            const isReached = goal.savedAmount >= goal.targetAmount;
-            const remaining = Math.max(0, goal.targetAmount - goal.savedAmount);
+            const linkedAccount = goal.syncWithAccount
+              ? accounts.find((account: Account) => account.id === goal.linkedAccountId)
+              : undefined;
+            const currentSavedAmount = linkedAccount
+              ? Math.max(0, linkedAccount.balance)
+              : goal.savedAmount;
+            const isReached = currentSavedAmount >= goal.targetAmount;
+            const remaining = Math.max(0, goal.targetAmount - currentSavedAmount);
             const monthsToReach = goal.monthlyContribution > 0 ? Math.ceil(remaining / goal.monthlyContribution) : 0;
             const timelineText = isReached
               ? t('goal_reached')
               : monthsToReach > 0
                 ? t('goal_reach').replace('{{months}}', formatMonthDuration(monthsToReach, lang))
                 : (lang === 'ru' ? 'Нет ежемесячного взноса' : 'No monthly contribution');
-            const progress = Math.min(100, Math.max(0, (goal.savedAmount / goal.targetAmount) * 100));
+            const progress = Math.min(100, Math.max(0, (currentSavedAmount / goal.targetAmount) * 100));
             const progressPercent = Math.round(progress);
 
             return (
@@ -3620,7 +3727,7 @@ function GoalManager({ goals, onAdd, onEdit, onRemove, t, currency, lang, freeCa
                     <div className="h-full bg-emerald-500 transition-all duration-1000" style={{ width: `${progress}%` }} />
                   </div>
                   <span className="font-semibold text-sm text-neutral-300 tabular-nums">
-                    {formatMoney(goal.savedAmount, currency, lang)}
+                    {formatMoney(currentSavedAmount, currency, lang)}
                   </span>
                   <span className="text-xs font-semibold text-neutral-400 tabular-nums">
                     {progressPercent}%
@@ -4375,7 +4482,27 @@ function AccountForm({
   );
 }
 
-function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }: any) {
+function AccountManager({
+  accounts,
+  userSettings,
+  setUserSettings,
+  onAdd,
+  onEdit,
+  onRemove,
+  t,
+  currency,
+  lang,
+}: {
+  accounts: Account[];
+  userSettings: UserSettings;
+  setUserSettings: React.Dispatch<React.SetStateAction<UserSettings>>;
+  onAdd: (account: Omit<Account, 'id'>) => void;
+  onEdit: (id: string, account: Omit<Account, 'id'>) => void;
+  onRemove: (id: string) => void;
+  t: (key: TxKey) => string;
+  currency: CurrencyCode;
+  lang: string;
+}) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [calcId, setCalcId] = useState<string | null>(null);
   const [calcAmount, setCalcAmount] = useState('');
@@ -4397,6 +4524,8 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
   const [bank, setBank] = useState<string>('none');
   const [groupingMode, setGroupingMode] = useState<'bank' | 'category'>('bank');
   const [collapsedBankGroups, setCollapsedBankGroups] = useState<Record<string, boolean>>({});
+  const [draggingBankId, setDraggingBankId] = useState<string | null>(null);
+  const [dropTargetBankId, setDropTargetBankId] = useState<string | null>(null);
 
   const startAdding = (defaultType: AccountType = 'checking') => {
     setEditingId('new');
@@ -4678,6 +4807,10 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
       groups[bId].push(acc);
     });
 
+    const customOrder: string[] = Array.isArray(userSettings?.customBankOrder)
+      ? userSettings.customBankOrder
+      : [];
+
     return Object.entries(groups).map(([bankId, bankAccounts]) => {
       let bankName = lang === 'ru' ? 'Другие счета' : 'Other Accounts';
       if (bankId === 'cash') bankName = lang === 'ru' ? 'Наличные' : 'Cash';
@@ -4702,8 +4835,15 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
         totalBalance,
         totalYield
       };
-    }).sort((a, b) => b.totalBalance - a.totalBalance);
-  }, [accounts, lang]);
+    }).sort((a, b) => {
+      const aIndex = customOrder.indexOf(a.bankName);
+      const bIndex = customOrder.indexOf(b.bankName);
+      if (aIndex < 0 && bIndex < 0) return b.totalBalance - a.totalBalance;
+      if (aIndex < 0) return 1;
+      if (bIndex < 0) return -1;
+      return aIndex - bIndex;
+    });
+  }, [accounts, lang, userSettings?.customBankOrder]);
 
   const getDepositStatus = (acc: Account) => {
     const today = getLocalDateInputValue();
@@ -4871,7 +5011,7 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
                   🔒
                 </span>
               )}
-              <span className={`text-base font-semibold font-mono whitespace-nowrap ${isDepositLocked ? 'text-neutral-100/50' : acc.type === 'credit' ? 'text-amber-400' : 'text-neutral-100'}`}>
+              <span className={`text-base font-semibold font-mono whitespace-nowrap ${isDepositLocked ? 'text-neutral-100/50' : acc.type === 'credit' && creditDebt > 0 ? 'text-amber-400' : 'text-neutral-100'}`}>
                 {formatMoney(accountMainAmount, currency, lang)}
               </span>
             </div>
@@ -4891,6 +5031,141 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
         </div>
       </div>
     );
+  };
+
+  const renderGroupedTypeCard = ({
+    groupAccounts,
+    groupName,
+    icon,
+    cardClassName,
+    headerClassName,
+    amountClassName,
+    totalAmount,
+    singleAmount,
+    negativeAmount = false,
+    multiDetail,
+  }: {
+    groupAccounts: Account[];
+    groupName: string;
+    icon: React.ReactNode;
+    cardClassName: string;
+    headerClassName: string;
+    amountClassName: string;
+    totalAmount: number;
+    singleAmount?: (account: Account) => number;
+    negativeAmount?: boolean;
+    multiDetail?: React.ReactNode;
+  }) => {
+    const singleAccount = groupAccounts.length === 1 ? groupAccounts[0] : null;
+    const depositStatus = singleAccount ? getDepositStatus(singleAccount) : null;
+    const yieldEstimate = singleAccount ? getAccountYieldEstimate(singleAccount) : null;
+    const amount = singleAccount
+      ? singleAmount?.(singleAccount) ?? singleAccount.balance
+      : totalAmount;
+    const isCreditGroup = groupAccounts[0]?.type === 'credit';
+    const displayAmountClass = isCreditGroup
+      ? amount > 0 ? 'text-amber-400' : 'text-neutral-100'
+      : depositStatus?.isLocked ? 'text-white/50' : amountClassName;
+    const amountText = negativeAmount && amount > 0
+      ? `-${formatMoney(amount, currency, lang)}`
+      : formatMoney(amount, currency, lang);
+    const showYield = Boolean(
+      yieldEstimate
+      && Number.isFinite(yieldEstimate.amount)
+      && Math.round(yieldEstimate.amount) > 0
+    );
+
+    return (
+      <div className={`${cardClassName} rounded-2xl overflow-hidden`}>
+        <div
+          className={`flex items-center justify-between gap-3 p-3 bg-[#161b22] border-b border-[#30363d]/60 ${headerClassName} ${singleAccount ? 'cursor-pointer hover:bg-[#1c222b]' : ''}`}
+          onClick={singleAccount ? () => startEditing(singleAccount) : undefined}
+          onKeyDown={singleAccount ? event => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              startEditing(singleAccount);
+            }
+          } : undefined}
+          role={singleAccount ? 'button' : undefined}
+          tabIndex={singleAccount ? 0 : undefined}
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            {icon}
+            <div className="min-w-0">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className={singleAccount
+                  ? 'min-w-0 truncate text-base font-bold text-neutral-100'
+                  : 'text-xs font-semibold text-neutral-200'}
+                >
+                  {singleAccount?.name || groupName}
+                </span>
+                {singleAccount && renderProductTypeBadge(singleAccount)}
+              </div>
+              {singleAccount && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  {renderProductConditionBadges(singleAccount)}
+                  {singleAccount.interestRate && singleAccount.interestRate > 0 && (
+                    <span className="shrink-0 rounded-md border border-[#30363d] px-1.5 py-0.5 text-[10px] text-neutral-400">
+                      {singleAccount.interestRate}% {lang === 'ru' ? 'годовых' : 'APY'}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+          <div className="flex shrink-0 flex-col items-end">
+            <span className={`text-2xl font-semibold font-mono tabular-nums ${displayAmountClass}`}>
+              {amountText}
+            </span>
+            {showYield && yieldEstimate && (
+              <span className="mt-1 max-w-full break-words text-right text-xs leading-4 text-gray-500">
+                +{formatMoney(yieldEstimate.amount, currency, lang)}{yieldEstimate.isTermProfit
+                  ? ` ${lang === 'ru' ? 'за весь срок' : 'total'}`
+                  : `/${lang === 'ru' ? 'мес' : 'mo'}`}
+              </span>
+            )}
+            {singleAccount?.type === 'credit' && (
+              <span className="mt-1 text-[10px] text-amber-400/80">
+                {lang === 'ru' ? 'Лимит:' : 'Limit:'} {formatMoney(singleAccount.creditLimit || singleAccount.balance, currency, lang)}
+              </span>
+            )}
+            {!singleAccount && multiDetail}
+          </div>
+        </div>
+        {groupAccounts.length > 1 && (
+          <div className="divide-y divide-[#30363d]/40">
+            {groupAccounts.map(renderProductRow)}
+          </div>
+        )}
+        {singleAccount && calcId === singleAccount.id && renderProductRow(singleAccount)}
+      </div>
+    );
+  };
+
+  const handleBankDrop = (targetBankId: string, event: React.DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const sourceBankId = draggingBankId || event.dataTransfer.getData('text/plain');
+    setDropTargetBankId(null);
+    if (!sourceBankId || sourceBankId === targetBankId) return;
+
+    const sourceIndex = bankGroups.findIndex(group => group.bankId === sourceBankId);
+    const targetIndex = bankGroups.findIndex(group => group.bankId === targetBankId);
+    if (sourceIndex < 0 || targetIndex < 0) {
+      setDraggingBankId(null);
+      return;
+    }
+
+    const reorderedGroups = bankGroups.filter(group => group.bankId !== sourceBankId);
+    const remainingTargetIndex = reorderedGroups.findIndex(group => group.bankId === targetBankId);
+    const insertionIndex = sourceIndex < targetIndex
+      ? remainingTargetIndex + 1
+      : remainingTargetIndex;
+    reorderedGroups.splice(insertionIndex, 0, bankGroups[sourceIndex]);
+    setUserSettings(settings => ({
+      ...settings,
+      customBankOrder: reorderedGroups.map(group => group.bankName),
+    }));
+    setDraggingBankId(null);
   };
 
   return (
@@ -5076,7 +5351,7 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
           /* ========================================================================= */
           /* 2. GROUPED BY BANK (MATCHING THE USER'S ATTACHED SCREENSHOT MOCKUP!)      */
           /* ========================================================================= */
-          <div className="mx-auto grid w-full max-w-[1200px] grid-cols-1 gap-6 sm:grid-cols-2 lg:gap-8">
+          <div className="mx-auto grid w-full max-w-[1200px] grid-cols-1 content-start items-start auto-rows-max gap-6 sm:grid-cols-2 lg:gap-8">
             {bankGroups.map(({ bankId, bankName, bankAccounts, totalBalance }) => {
               const singleAccount = bankAccounts.length === 1 ? bankAccounts[0] : null;
               const singleAccountStatus = singleAccount ? getDepositStatus(singleAccount) : null;
@@ -5092,10 +5367,10 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
               const singleCreditLimit = singleAccount?.type === 'credit'
                 ? (singleAccount.creditLimit || singleAccount.balance)
                 : 0;
-              const canCollapse = bankAccounts.length > 1;
+              const canCollapse = bankAccounts.length > 0;
               const isCollapsed = Boolean(collapsedBankGroups[bankId]);
               const handleBankHeaderClick = () => {
-                if (canCollapse) {
+                if (bankAccounts.length > 1) {
                   setCollapsedBankGroups(current => ({ ...current, [bankId]: !current[bankId] }));
                 } else if (singleAccount) {
                   startEditing(singleAccount);
@@ -5103,9 +5378,30 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
               };
 
               return (
-                <div
+                <motion.div
                   key={bankId}
-                  className={`${tokens.components.card} flex flex-col justify-between`}
+                  layout
+                  transition={{ layout: { duration: 0.22, ease: 'easeOut' } }}
+                  className={`${tokens.components.card} flex h-fit self-start flex-col transition-all duration-200 ${draggingBankId === bankId ? 'z-10 scale-[1.02] opacity-50 shadow-xl' : ''} ${dropTargetBankId === bankId && draggingBankId !== bankId ? 'border-dashed border-emerald-400/80 bg-emerald-500/5' : ''}`}
+                  draggable
+                  onDragStart={event => {
+                    setDraggingBankId(bankId);
+                    setDropTargetBankId(null);
+                    event.dataTransfer.effectAllowed = 'move';
+                    event.dataTransfer.setData('text/plain', bankId);
+                  }}
+                  onDragEnd={() => {
+                    setDraggingBankId(null);
+                    setDropTargetBankId(null);
+                  }}
+                  onDragOver={event => {
+                    if (draggingBankId && draggingBankId !== bankId) {
+                      event.preventDefault();
+                      event.dataTransfer.dropEffect = 'move';
+                      setDropTargetBankId(bankId);
+                    }
+                  }}
+                  onDrop={event => handleBankDrop(bankId, event)}
                 >
                   <div
                     className={`flex flex-col gap-2 p-3.5 sm:p-4 bg-[#161b22] border-b border-[#30363d]/60 xl:flex-row xl:items-center xl:justify-between ${singleAccount || canCollapse ? 'cursor-pointer hover:bg-[#1c222b]' : ''}`}
@@ -5118,7 +5414,7 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
                     } : undefined}
                     role={singleAccount || canCollapse ? 'button' : undefined}
                     tabIndex={singleAccount || canCollapse ? 0 : undefined}
-                    aria-expanded={canCollapse ? !isCollapsed : undefined}
+                    aria-expanded={!singleAccount && canCollapse ? !isCollapsed : undefined}
                     aria-label={singleAccount
                       ? `${bankName} (${singleAccount.name}), ${lang === 'ru' ? 'редактировать счёт' : 'edit account'}`
                       : canCollapse
@@ -5145,8 +5441,25 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
                           </div>
                         )}
                       </div>
+                      <span
+                        title={lang === 'ru' ? 'Перетащить для сортировки' : 'Drag to reorder'}
+                        className="cursor-grab rounded p-1 text-neutral-500"
+                      >
+                        <GripVertical className="h-4 w-4" />
+                      </span>
                       {canCollapse && (
-                        <ChevronDown className={`h-4 w-4 shrink-0 text-neutral-400 transition-transform ${isCollapsed ? 'rotate-[-90deg]' : ''}`} />
+                        <button
+                          type="button"
+                          aria-label={`${bankName}, ${lang === 'ru' ? (isCollapsed ? 'развернуть счета' : 'свернуть счета') : (isCollapsed ? 'expand accounts' : 'collapse accounts')}`}
+                          aria-expanded={!isCollapsed}
+                          onClick={event => {
+                            event.stopPropagation();
+                            setCollapsedBankGroups(current => ({ ...current, [bankId]: !current[bankId] }));
+                          }}
+                          className="rounded p-1 text-neutral-400 transition-colors hover:bg-[#30363d]/50 hover:text-white"
+                        >
+                          <ChevronDown className={`h-4 w-4 transition-transform ${isCollapsed ? 'rotate-[-90deg]' : ''}`} />
+                        </button>
                       )}
                     </div>
 
@@ -5171,7 +5484,7 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
                             🔒
                           </span>
                         )}
-                        <span className={`text-2xl font-semibold font-mono tracking-tight tabular-nums block ${singleAccountStatus?.isLocked ? 'text-white/50' : singleAccount?.type === 'credit' ? 'text-amber-400' : 'text-white'}`}>
+                        <span className={`text-2xl font-semibold font-mono tracking-tight tabular-nums block ${singleAccountStatus?.isLocked ? 'text-white/50' : singleAccount?.type === 'credit' && singleCreditDebt > 0 ? 'text-amber-400' : 'text-white'}`}>
                           {formatMoney(singleAccountBalance, currency, lang)}
                         </span>
                       </div>
@@ -5190,7 +5503,7 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
                     </div>
                   </div>
 
-                  {singleAccount && (
+                  {singleAccount && !isCollapsed && (
                     <div className="flex min-h-20 flex-1 items-center justify-center p-3">
                       <button
                         type="button"
@@ -5211,8 +5524,8 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
                       {bankAccounts.map(renderProductRow)}
                     </div>
                   )}
-                  {singleAccount && calcId === singleAccount.id && renderProductRow(singleAccount)}
-                </div>
+                  {singleAccount && !isCollapsed && calcId === singleAccount.id && renderProductRow(singleAccount)}
+                </motion.div>
               );
             })}
           </div>
@@ -5220,101 +5533,64 @@ function AccountManager({ accounts, onAdd, onEdit, onRemove, t, currency, lang }
           /* ========================================================================= */
           /* 3. GROUPED BY CATEGORY (Checking / Savings / Deposits / Cash / Debts)      */
           /* ========================================================================= */
-          <div className="mx-auto grid w-full max-w-[1200px] grid-cols-1 gap-6 sm:grid-cols-2 lg:gap-8">
-            {/* 1. Debit Cards & Checking Accounts */}
-            {availableAccounts.filter(a => a.type !== 'cash').length > 0 && (
-              <div className="bg-[#0d1117] border border-[#30363d] rounded-2xl overflow-hidden">
-                <div className="flex items-center justify-between p-3 bg-[#161b22] border-b border-[#30363d]/60 text-xs font-semibold text-neutral-200">
-                  <div className="flex items-center gap-2">
-                    <CreditCard className="w-4 h-4 text-blue-400" />
-                    <span>{lang === 'ru' ? '💳 Дебетовые карты и счета' : '💳 Debit Cards & Checking'}</span>
-                  </div>
-                  <span className="text-2xl font-semibold font-mono tabular-nums text-neutral-200">
-                    {formatMoney(availableAccounts.filter(a => a.type !== 'cash').reduce((sum, a) => sum + a.balance, 0), currency, lang)}
-                  </span>
-                </div>
-                <div className="divide-y divide-[#30363d]/40">
-                  {availableAccounts.filter(a => a.type !== 'cash').map(renderProductRow)}
-                </div>
-              </div>
-            )}
+          <div className="mx-auto grid w-full max-w-[1200px] grid-cols-1 items-start gap-6 sm:grid-cols-2 lg:gap-8">
+            {availableAccounts.filter(a => a.type !== 'cash').length > 0 && renderGroupedTypeCard({
+              groupAccounts: availableAccounts.filter(a => a.type !== 'cash'),
+              groupName: lang === 'ru' ? '💳 Дебетовые карты и счета' : '💳 Debit Cards & Checking',
+              icon: <CreditCard className="w-4 h-4 shrink-0 text-blue-400" />,
+              cardClassName: 'bg-[#0d1117] border border-[#30363d]',
+              headerClassName: 'text-neutral-200',
+              amountClassName: 'text-neutral-200',
+              totalAmount: availableAccounts.filter(a => a.type !== 'cash').reduce((sum, a) => sum + a.balance, 0),
+            })}
 
-            {/* 2. Savings & Term Deposits */}
-            {savingsAccounts.length > 0 && (
-              <div className="bg-[#0d1117] border border-teal-500/30 rounded-2xl overflow-hidden">
-                <div className="flex items-center justify-between p-3 bg-[#161b22] border-b border-[#30363d]/60 text-xs font-semibold text-teal-300">
-                  <div className="flex items-center gap-2">
-                    <PiggyBank className="w-4 h-4 text-teal-400" />
-                    <span>{lang === 'ru' ? '🏦 Вклады и накопительные счета' : '🏦 Savings & Deposits'}</span>
-                  </div>
-                  <span className="text-2xl font-semibold font-mono tabular-nums text-teal-300">
-                    {formatMoney(totalSavingsFunds, currency, lang)}
-                  </span>
-                </div>
-                <div className="divide-y divide-[#30363d]/40">
-                  {savingsAccounts.map(renderProductRow)}
-                </div>
-              </div>
-            )}
+            {savingsAccounts.length > 0 && renderGroupedTypeCard({
+              groupAccounts: savingsAccounts,
+              groupName: lang === 'ru' ? '🏦 Вклады и накопительные счета' : '🏦 Savings & Deposits',
+              icon: <PiggyBank className="w-4 h-4 shrink-0 text-teal-400" />,
+              cardClassName: 'bg-[#0d1117] border border-teal-500/30',
+              headerClassName: 'text-teal-300',
+              amountClassName: 'text-teal-300',
+              totalAmount: totalSavingsFunds,
+            })}
 
-            {/* 3. Cash */}
-            {accounts.filter(a => a.type === 'cash').length > 0 && (
-              <div className="bg-[#0d1117] border border-[#30363d] rounded-2xl overflow-hidden">
-                <div className="flex items-center justify-between p-3 bg-[#161b22] border-b border-[#30363d]/60 text-xs font-semibold text-gray-300">
-                  <div className="flex items-center gap-2">
-                    <Banknote className="w-4 h-4 text-gray-400" />
-                    <span>{lang === 'ru' ? '💵 Наличные' : '💵 Cash'}</span>
-                  </div>
-                  <span className="text-2xl font-semibold font-mono tabular-nums text-gray-300">
-                    {formatMoney(accounts.filter(a => a.type === 'cash').reduce((sum, a) => sum + a.balance, 0), currency, lang)}
-                  </span>
-                </div>
-                <div className="divide-y divide-[#30363d]/40">
-                  {accounts.filter(a => a.type === 'cash').map(renderProductRow)}
-                </div>
-              </div>
-            )}
+            {accounts.filter(a => a.type === 'cash').length > 0 && renderGroupedTypeCard({
+              groupAccounts: accounts.filter(a => a.type === 'cash'),
+              groupName: lang === 'ru' ? '💵 Наличные' : '💵 Cash',
+              icon: <Banknote className="w-4 h-4 shrink-0 text-gray-400" />,
+              cardClassName: 'bg-[#0d1117] border border-[#30363d]',
+              headerClassName: 'text-gray-300',
+              amountClassName: 'text-gray-300',
+              totalAmount: accounts.filter(a => a.type === 'cash').reduce((sum, a) => sum + a.balance, 0),
+            })}
 
-            {/* 4. Credit Cards */}
-            {creditCards.length > 0 && (
-              <div className="bg-[#0d1117] border border-amber-500/30 rounded-2xl overflow-hidden">
-                <div className="flex items-center justify-between p-3 bg-[#161b22] border-b border-[#30363d]/60 text-xs font-semibold text-amber-300">
-                  <div className="flex items-center gap-2">
-                    <CreditCard className="w-4 h-4 text-amber-400" />
-                    <span>{lang === 'ru' ? '💳 Кредитные карты' : '💳 Credit Cards'}</span>
-                  </div>
-                  <span className="flex flex-col items-end">
-                    <span className="text-2xl font-semibold font-mono tabular-nums text-amber-300">
-                      {formatMoney(totalCreditDebt, currency, lang)}
-                    </span>
-                    <span className="text-[10px] font-normal text-amber-300/70">
-                      {lang === 'ru' ? 'Лимит:' : 'Limit:'} {formatMoney(totalCreditLimit, currency, lang)}
-                    </span>
-                  </span>
-                </div>
-                <div className="divide-y divide-[#30363d]/40">
-                  {creditCards.map(renderProductRow)}
-                </div>
-              </div>
-            )}
+            {creditCards.length > 0 && renderGroupedTypeCard({
+              groupAccounts: creditCards,
+              groupName: lang === 'ru' ? '💳 Кредитные карты' : '💳 Credit Cards',
+              icon: <CreditCard className="w-4 h-4 shrink-0 text-amber-400" />,
+              cardClassName: 'bg-[#0d1117] border border-amber-500/30',
+              headerClassName: 'text-amber-300',
+              amountClassName: 'text-amber-300',
+              totalAmount: totalCreditDebt,
+              singleAmount: account => Math.max(0, (account.creditLimit || account.balance) - account.balance),
+              multiDetail: (
+                <span className="text-[10px] font-normal text-amber-300/70">
+                  {lang === 'ru' ? 'Лимит:' : 'Limit:'} {formatMoney(totalCreditLimit, currency, lang)}
+                </span>
+              ),
+            })}
 
-            {/* 5. Debts & Loans */}
-            {debtAccounts.length > 0 && (
-              <div className="bg-[#0d1117] border border-red-500/30 rounded-2xl overflow-hidden">
-                <div className="flex items-center justify-between p-3 bg-[#161b22] border-b border-[#30363d]/60 text-xs font-semibold text-red-300">
-                  <div className="flex items-center gap-2">
-                    <Handshake className="w-4 h-4 text-red-400" />
-                    <span>{lang === 'ru' ? '🤝 Кредиты и займы' : '🤝 Loans & Debts'}</span>
-                  </div>
-                  <span className="text-2xl font-semibold font-mono tabular-nums text-red-400">
-                    -{formatMoney(totalDebts, currency, lang)}
-                  </span>
-                </div>
-                <div className="divide-y divide-[#30363d]/40">
-                  {debtAccounts.map(renderProductRow)}
-                </div>
-              </div>
-            )}
+            {debtAccounts.length > 0 && renderGroupedTypeCard({
+              groupAccounts: debtAccounts,
+              groupName: lang === 'ru' ? '🤝 Кредиты и займы' : '🤝 Loans & Debts',
+              icon: <Handshake className="w-4 h-4 shrink-0 text-red-400" />,
+              cardClassName: 'bg-[#0d1117] border border-red-500/30',
+              headerClassName: 'text-red-300',
+              amountClassName: 'text-red-400',
+              totalAmount: totalDebts,
+              singleAmount: account => Math.abs(account.balance),
+              negativeAmount: true,
+            })}
           </div>
         )}
       </div>

@@ -49,6 +49,7 @@ export type Goal = {
   monthlyContribution: number;
   savedAmount: number;
   linkedAccountId?: string;
+  syncWithAccount?: boolean;
   deadline?: string;
   createdAt?: string;
   startingSavedAmount?: number;
