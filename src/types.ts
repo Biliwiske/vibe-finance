@@ -1,6 +1,8 @@
 export type AccountType = 'checking' | 'credit' | 'savings' | 'deposit' | 'cash' | 'crypto' | 'debt';
 export type CurrencyCode = 'USD' | 'EUR' | 'RUB' | 'GBP';
 export type Recurrence = 'none' | 'weekly' | 'monthly' | 'yearly';
+export const PAYMENT_CATEGORIES = ['subscriptions', 'housing', 'transport', 'internet', 'utilities', 'loans', 'other'] as const;
+export type PaymentCategory = (typeof PAYMENT_CATEGORIES)[number];
 export type UserSettings = {
   currency: CurrencyCode;
   language: 'en' | 'ru';
@@ -40,6 +42,7 @@ export type Payment = {
   recurrence?: Recurrence;
   isFlexible?: boolean;
   accountId?: string;
+  category?: PaymentCategory;
 };
 
 export type Goal = {
@@ -85,4 +88,5 @@ export type Transaction = {
   recurrence?: Recurrence;
   isRecurring?: boolean;
   skipBalanceUpdate?: boolean; // When true, does not change account balance (historical log)
+  isTransfer?: boolean;
 };

@@ -58,6 +58,8 @@ export const CATEGORY_COLORS: Record<string, string> = {
   neutral: 'text-neutral-400 border-neutral-400 bg-neutral-500/10',
 };
 
+const TRANSFER_CATEGORY_IDS = new Set(['exp_transfer', 'inc_transfer']);
+
 // Map string names to components
 export const IconMap: Record<string, any> = {
   ShoppingBag, ShoppingCart, Car, Home, Briefcase, Coffee, Gift, Heart, Music, Smartphone, Plane, Book, Film, Activity, Box, Landmark, PiggyBank,
@@ -368,18 +370,71 @@ export function FullCategorySelector({ type, categories, onSelect, onAdd, onClos
 
 export function NewTransactionForm({ 
   isNew, amount, setAmount, type, setType, categoryId, setCategoryId, 
-  accountId, setAccountId, date, setDate, note, setNote, 
+  accountId, setAccountId, transferToAccountId, setTransferToAccountId, date, setDate, note, setNote,
   isRecurring, setIsRecurring, recurrence, setRecurrence,
   skipBalanceUpdate, setSkipBalanceUpdate,
-  categories, accounts, transactions = [], cancel, handleSubmit, onRemove, t, currency, lang = 'ru', onAddCategory 
+  categories, accounts, transactions = [], cancel, handleSubmit, onRemove, formError, setFormError, t, currency, lang = 'ru', onAddCategory
 }: any) {
   const [showCatSelector, setShowCatSelector] = useState(false);
   const [showAccountSelector, setShowAccountSelector] = useState(false);
+  const [accountSelectorTarget, setAccountSelectorTarget] = useState<'primary' | 'transferFrom' | 'transferTo'>('primary');
   const [isExtraOpen, setIsExtraOpen] = useState(Boolean(skipBalanceUpdate || isRecurring));
 
   const isIncome = type === 'income';
-  const selectedAcc = accounts.find((a: any) => a.id === accountId);
-  const bankInfo = selectedAcc ? FULL_BANKS.find(b => b.id === selectedAcc.bank) : null;
+  const selectableCategories = useMemo(
+    () => categories.filter((cat: Category) => !TRANSFER_CATEGORY_IDS.has(cat.id)),
+    [categories]
+  );
+
+  const getAccountAmountLabel = (account: any) => {
+    if (account.type !== 'credit') return formatMoney(account.balance, currency, lang);
+    const creditLimit = account.creditLimit ?? account.balance;
+    const currentDebt = Math.max(0, creditLimit - account.balance);
+    const availableCredit = Math.max(0, creditLimit - currentDebt);
+    return `${lang === 'ru' ? 'Доступно:' : 'Available:'} ${formatMoney(availableCredit, currency, lang)}`;
+  };
+
+  const renderAccountSelectorRow = (
+    selectedAccountId: string,
+    label: string,
+    target: 'primary' | 'transferFrom' | 'transferTo'
+  ) => {
+    const account = accounts.find((item: any) => item.id === selectedAccountId);
+    const bank = account ? FULL_BANKS.find(item => item.id === account.bank) : null;
+    return (
+      <div>
+        <label className="text-xs font-medium text-neutral-400 block mb-1.5">{label}</label>
+        <button
+          type="button"
+          onClick={() => {
+            setAccountSelectorTarget(target);
+            setShowAccountSelector(true);
+          }}
+          className="w-full flex items-center justify-between p-3 bg-[#0d1117] hover:bg-[#131922] border border-[#30363d] hover:border-neutral-500 rounded-xl transition-all group text-left"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-8 h-8 bg-white rounded-lg flex items-center justify-center text-black shrink-0 shadow-sm">
+              {bank ? (bank.logo ? <bank.logo className="w-4 h-4" /> : <span className="font-bold text-xs">{bank.icon}</span>) : <Wallet className="w-4 h-4" />}
+            </div>
+            <div className="min-w-0">
+              <span className="text-xs sm:text-sm text-neutral-200 group-hover:text-white font-medium block truncate">
+                {account ? account.name : (lang === 'ru' ? 'Выберите счёт' : 'Select account')}
+              </span>
+              <span className="text-[11px] text-neutral-400 truncate block">
+                {account ? `${getAccountTypeLabel(account.type, lang)}${bank ? ` · ${bank.name}` : ''}` : ''}
+              </span>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0 ml-2">
+            <span className="text-xs sm:text-sm font-bold font-mono text-white whitespace-nowrap">
+              {account ? getAccountAmountLabel(account) : ''}
+            </span>
+            <ChevronRight className="w-4 h-4 text-neutral-400 group-hover:text-white transition-colors" />
+          </div>
+        </button>
+      </div>
+    );
+  };
 
   // Selected category metadata with parent breadcrumb
   const catMeta = getCategoryMeta(categories, categoryId, t);
@@ -394,8 +449,8 @@ export function NewTransactionForm({
     // 1. Scan recent transactions (newest first) matching current type
     if (Array.isArray(transactions) && transactions.length > 0) {
       for (const tx of transactions) {
-        if (tx.type === type && tx.categoryId && !seen.has(tx.categoryId)) {
-          const cat = categories.find((c: any) => c.id === tx.categoryId);
+        if (!tx.isTransfer && tx.type === type && tx.categoryId && !seen.has(tx.categoryId)) {
+          const cat = selectableCategories.find((c: any) => c.id === tx.categoryId);
           if (cat) {
             seen.add(tx.categoryId);
             list.push(cat);
@@ -413,7 +468,7 @@ export function NewTransactionForm({
 
       for (const id of priorityIds) {
         if (!seen.has(id)) {
-          const found = categories.find((c: any) => c.id === id && c.type === type);
+          const found = selectableCategories.find((c: any) => c.id === id && c.type === type);
           if (found) {
             seen.add(id);
             list.push(found);
@@ -425,7 +480,7 @@ export function NewTransactionForm({
 
     // 3. Any remaining categories of this type to ensure 6 chips
     if (list.length < 6) {
-      for (const cat of categories) {
+      for (const cat of selectableCategories) {
         if (cat.type === type && !seen.has(cat.id)) {
           seen.add(cat.id);
           list.push(cat);
@@ -435,7 +490,7 @@ export function NewTransactionForm({
     }
 
     return list;
-  }, [transactions, categories, type]);
+  }, [transactions, selectableCategories, type]);
 
   const currencySymbols: Record<string, string> = {
     USD: '$',
@@ -532,12 +587,13 @@ export function NewTransactionForm({
           </div>
         </div>
 
-        {/* Type Tabs: Expense / Income */}
+        {/* Type Tabs */}
         <div className="flex px-4 sm:px-5 border-b border-[#30363d]/60 bg-[#0d1117] shrink-0">
           <button 
             type="button"
             onClick={() => {
               setType('expense');
+              setFormError('');
               const firstCat = categories.find((c: any) => c.type === 'expense');
               if (firstCat) setCategoryId(firstCat.id);
             }}
@@ -553,6 +609,7 @@ export function NewTransactionForm({
             type="button"
             onClick={() => {
               setType('income');
+              setFormError('');
               const firstCat = categories.find((c: any) => c.type === 'income');
               if (firstCat) setCategoryId(firstCat.id);
             }}
@@ -564,6 +621,24 @@ export function NewTransactionForm({
           >
             {lang === 'ru' ? 'Доход' : 'Income'}
           </button>
+          {isNew && (
+            <button
+              type="button"
+              onClick={() => {
+                setType('transfer');
+                setSkipBalanceUpdate(false);
+                setIsRecurring(false);
+                setFormError('');
+              }}
+              className={`flex-1 py-3 text-xs sm:text-sm font-semibold transition-all border-b-2 ${
+                type === 'transfer'
+                  ? 'text-sky-300 border-sky-400'
+                  : 'text-neutral-400 border-transparent hover:text-neutral-200'
+              }`}
+            >
+              {lang === 'ru' ? 'Перевод' : 'Transfer'}
+            </button>
+          )}
         </div>
 
         {/* Scrollable Form Content */}
@@ -573,7 +648,11 @@ export function NewTransactionForm({
           <div className="p-4 sm:p-5 bg-[#0d1117]/80 border-b border-[#30363d]/60 flex flex-col gap-1.5">
             <div className="flex items-center justify-between">
               <label className="text-xs font-medium text-neutral-400">
-                {type === 'expense' ? (lang === 'ru' ? 'Сумма расхода' : 'Expense amount') : (lang === 'ru' ? 'Сумма дохода' : 'Income amount')}
+                {type === 'transfer'
+                  ? (lang === 'ru' ? 'Сумма перевода' : 'Transfer amount')
+                  : type === 'expense'
+                    ? (lang === 'ru' ? 'Сумма расхода' : 'Expense amount')
+                    : (lang === 'ru' ? 'Сумма дохода' : 'Income amount')}
               </label>
               <span className="text-[11px] text-neutral-400 hidden sm:inline">
                 {lang === 'ru' ? 'Enter — сохранить' : 'Press Enter to save'}
@@ -590,6 +669,7 @@ export function NewTransactionForm({
                     const val = e.target.value.replace(/,/g, '.');
                     if (/^\d*\.?\d*$/.test(val)) {
                       setAmount(val);
+                      setFormError('');
                     }
                   }}
                   onKeyDown={handleKeyDown}
@@ -603,8 +683,8 @@ export function NewTransactionForm({
             </div>
           </div>
 
-          {/* Requirement 3: Quick Category Grid with full wrapped text & recent categories */}
-          <div className="p-4 sm:p-5 border-b border-[#30363d]/60 bg-[#161b22]">
+          {type !== 'transfer' && (
+            <div className="p-4 sm:p-5 border-b border-[#30363d]/60 bg-[#161b22]">
             <div className="flex items-center justify-between mb-2.5">
               <div className="flex items-center gap-1.5">
                 <span className="text-xs font-semibold text-neutral-200">
@@ -619,6 +699,7 @@ export function NewTransactionForm({
                 onClick={() => setShowCatSelector(true)} 
                 className="text-xs text-emerald-400 hover:text-emerald-300 transition-colors font-medium flex items-center gap-1"
               >
+                <Search className="w-3.5 h-3.5" />
                 <span>{lang === 'ru' ? 'Все категории' : 'All categories'}</span>
                 <ChevronRight className="w-3.5 h-3.5" />
               </button>
@@ -682,41 +763,35 @@ export function NewTransactionForm({
                 );
               })}
             </div>
-          </div>
+            </div>
+          )}
 
           {/* Account, Date & Note Section */}
           <div className="p-4 sm:p-5 space-y-4">
             
-            {/* Account Selector Row */}
-            <div>
-              <label className="text-xs font-medium text-neutral-400 block mb-1.5">
-                {type === 'expense' ? (lang === 'ru' ? 'Счёт списания' : 'From account') : (lang === 'ru' ? 'Счёт зачисления' : 'To account')}
-              </label>
-              <div 
-                onClick={() => setShowAccountSelector(true)}
-                className="flex items-center justify-between p-3 bg-[#0d1117] hover:bg-[#131922] border border-[#30363d] hover:border-neutral-500 rounded-xl cursor-pointer transition-all group"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-8 h-8 bg-white rounded-lg flex items-center justify-center text-black shrink-0 shadow-sm">
-                    {bankInfo ? (bankInfo.logo ? <bankInfo.logo className="w-4 h-4"/> : <span className="font-bold text-xs">{bankInfo.icon}</span>) : <Wallet className="w-4 h-4" />}
-                  </div>
-                  <div className="min-w-0">
-                    <span className="text-xs sm:text-sm text-neutral-200 group-hover:text-white font-medium block truncate">
-                      {selectedAcc ? selectedAcc.name : (lang === 'ru' ? 'Выберите счёт' : 'Select account')}
-                    </span>
-                    <span className="text-[11px] text-neutral-400 truncate block">
-                      {bankInfo ? `${getAccountTypeLabel(selectedAcc?.type, lang)} · ${bankInfo.name}` : getAccountTypeLabel(selectedAcc?.type, lang)}
-                    </span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0 ml-2">
-                  <span className="text-xs sm:text-sm font-bold font-mono text-white">
-                    {selectedAcc ? formatMoney(selectedAcc.balance, currency, lang) : ''}
-                  </span>
-                  <ChevronRight className="w-4 h-4 text-neutral-400 group-hover:text-white transition-colors" />
-                </div>
+            {type === 'transfer' ? (
+              <div className="space-y-3">
+                {renderAccountSelectorRow(
+                  accountId,
+                  lang === 'ru' ? 'Со счёта' : 'From account',
+                  'transferFrom'
+                )}
+                {renderAccountSelectorRow(
+                  transferToAccountId,
+                  lang === 'ru' ? 'На счёт' : 'To account',
+                  'transferTo'
+                )}
               </div>
-            </div>
+            ) : (
+              renderAccountSelectorRow(
+                accountId,
+                type === 'expense'
+                  ? (lang === 'ru' ? 'Счёт списания' : 'From account')
+                  : (lang === 'ru' ? 'Счёт зачисления' : 'To account'),
+                'primary'
+              )
+            )}
+            {formError && <p role="alert" className="text-xs text-rose-400">{formError}</p>}
 
             {/* Date Selector Row */}
             <div>
@@ -735,6 +810,7 @@ export function NewTransactionForm({
                     value={date}
                     onChange={e => {
                       if (e.target.value) setDate(e.target.value);
+                      setFormError('');
                     }}
                     className="w-full bg-[#0d1117] border border-[#30363d] rounded-xl px-3 py-2 text-xs sm:text-sm text-white outline-none focus:border-emerald-500 transition-colors"
                     aria-label={lang === 'ru' ? 'Выбрать дату' : 'Select date'}
@@ -785,8 +861,8 @@ export function NewTransactionForm({
 
           </div>
 
-          {/* Requirement 4: Collapsible "Дополнительно" block */}
-          <div className="border-t border-[#30363d]/60 bg-[#0d1117]/40">
+          {type !== 'transfer' && (
+            <div className="border-t border-[#30363d]/60 bg-[#0d1117]/40">
             <button
               type="button"
               onClick={() => setIsExtraOpen(!isExtraOpen)}
@@ -945,6 +1021,7 @@ export function NewTransactionForm({
               )}
             </AnimatePresence>
           </div>
+          )}
 
         </div>
 
@@ -976,7 +1053,7 @@ export function NewTransactionForm({
           {showCatSelector && (
             <FullCategorySelector 
               type={type} 
-              categories={categories} 
+              categories={selectableCategories}
               onSelect={(id: string) => setCategoryId(id)}
               onAdd={(parentId?: string | null) => { 
                 setShowCatSelector(false); 
@@ -1011,7 +1088,13 @@ export function NewTransactionForm({
                       <ChevronLeft className="w-5 h-5" />
                     </button>
                     <h2 className="text-base font-semibold text-white">
-                      {type === 'expense' ? (lang === 'ru' ? 'Счёт списания' : 'From account') : (lang === 'ru' ? 'Счёт зачисления' : 'To account')}
+                      {accountSelectorTarget === 'transferFrom'
+                        ? (lang === 'ru' ? 'Со счёта' : 'From account')
+                        : accountSelectorTarget === 'transferTo'
+                          ? (lang === 'ru' ? 'На счёт' : 'To account')
+                          : type === 'expense'
+                            ? (lang === 'ru' ? 'Счёт списания' : 'From account')
+                            : (lang === 'ru' ? 'Счёт зачисления' : 'To account')}
                     </h2>
                   </div>
                   <button 
@@ -1025,11 +1108,17 @@ export function NewTransactionForm({
                 <div className="flex-1 overflow-y-auto divide-y divide-[#30363d]/40 compact-scrollbar">
                   {accounts.map((acc: any) => {
                     const bInfo = FULL_BANKS.find(b => b.id === acc.bank);
-                    const isSelected = acc.id === accountId;
+                    const selectedAccountId = accountSelectorTarget === 'transferTo' ? transferToAccountId : accountId;
+                    const isSelected = acc.id === selectedAccountId;
                     return (
                       <div 
                         key={acc.id} 
-                        onClick={() => { setAccountId(acc.id); setShowAccountSelector(false); }}
+                        onClick={() => {
+                          if (accountSelectorTarget === 'transferTo') setTransferToAccountId(acc.id);
+                          else setAccountId(acc.id);
+                          setFormError('');
+                          setShowAccountSelector(false);
+                        }}
                         className={`flex items-center justify-between px-4 py-3.5 hover:bg-[#0d1117] cursor-pointer transition-colors ${isSelected ? 'bg-emerald-500/10' : ''}`}
                       >
                         <div className="flex items-center gap-3 min-w-0">
@@ -1047,7 +1136,7 @@ export function NewTransactionForm({
                         </div>
                         <div className="flex items-center gap-2 shrink-0 ml-2">
                           <span className="text-xs sm:text-sm font-bold font-mono text-white">
-                            {formatMoney(acc.balance, currency, lang)}
+                            {getAccountAmountLabel(acc)}
                           </span>
                           {isSelected && <Check className="w-4 h-4 text-emerald-400" />}
                         </div>

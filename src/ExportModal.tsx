@@ -262,7 +262,11 @@ export function ExportModal({
         const acc = accounts.find(a => a.id === tx.accountId);
         const mainCat = catMeta.parentName || catMeta.name;
         const subCat = catMeta.parentName ? catMeta.name : '';
-        const typeLabel = tx.type === 'income' ? (lang === 'ru' ? 'Доход' : 'Income') : (lang === 'ru' ? 'Расход' : 'Expense');
+        const typeLabel = tx.isTransfer
+          ? (lang === 'ru' ? 'Перевод' : 'Transfer')
+          : tx.type === 'income'
+            ? (lang === 'ru' ? 'Доход' : 'Income')
+            : (lang === 'ru' ? 'Расход' : 'Expense');
         const trackingLabel = tx.skipBalanceUpdate 
           ? (lang === 'ru' ? 'Архивная (без списания)' : 'Archived (no balance change)')
           : (lang === 'ru' ? 'Учтено в балансе' : 'Normal (updated balance)');
@@ -571,7 +575,11 @@ export function ExportModal({
       fullReportTransactions.forEach(tx => {
         const catMeta = getCategoryMeta(categories, tx.categoryId, t);
         const acc = accounts.find(a => a.id === tx.accountId);
-        const typeLabel = tx.type === 'income' ? (lang === 'ru' ? 'Доход' : 'Income') : (lang === 'ru' ? 'Расход' : 'Expense');
+        const typeLabel = tx.isTransfer
+          ? (lang === 'ru' ? 'Перевод' : 'Transfer')
+          : tx.type === 'income'
+            ? (lang === 'ru' ? 'Доход' : 'Income')
+            : (lang === 'ru' ? 'Расход' : 'Expense');
         const mainCat = catMeta.parentName || catMeta.name;
         const subCat = catMeta.parentName ? catMeta.name : '';
         const trackingLabel = tx.skipBalanceUpdate 
@@ -1076,7 +1084,11 @@ export function ExportModal({
             const acc = accounts.find(a => a.id === tx.accountId);
             lines.push([
               tx.date,
-              tx.type === 'income' ? (lang === 'ru' ? 'Доход' : 'Income') : (lang === 'ru' ? 'Расход' : 'Expense'),
+              tx.isTransfer
+                ? (lang === 'ru' ? 'Перевод' : 'Transfer')
+                : tx.type === 'income'
+                  ? (lang === 'ru' ? 'Доход' : 'Income')
+                  : (lang === 'ru' ? 'Расход' : 'Expense'),
               formatNumberForCsv(tx.amount),
               currency,
               catMeta.parentName || catMeta.name,
@@ -1212,8 +1224,8 @@ export function ExportModal({
   // Summary Metrics Calculation
   const previewStats = useMemo(() => {
     if (selectedTable === 'transactions') {
-      const income = filteredTransactions.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0);
-      const expense = filteredTransactions.filter(t => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
+      const income = filteredTransactions.filter(t => !t.isTransfer && t.type === 'income').reduce((s, t) => s + t.amount, 0);
+      const expense = filteredTransactions.filter(t => !t.isTransfer && t.type === 'expense').reduce((s, t) => s + t.amount, 0);
       return {
         count: filteredTransactions.length,
         income,
@@ -1245,8 +1257,8 @@ export function ExportModal({
       return { count: goals.length + purchases.length, totalGoals, totalPurchases };
     }
     // Full report metrics
-    const income = fullReportTransactions.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0);
-    const expense = fullReportTransactions.filter(t => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
+    const income = fullReportTransactions.filter(t => !t.isTransfer && t.type === 'income').reduce((s, t) => s + t.amount, 0);
+    const expense = fullReportTransactions.filter(t => !t.isTransfer && t.type === 'expense').reduce((s, t) => s + t.amount, 0);
     const ownTotal = accounts.filter(a => a.type !== 'debt' && a.type !== 'credit').reduce((s, a) => s + a.balance, 0);
     return { 
       count: fullReportTransactions.length,

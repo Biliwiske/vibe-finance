@@ -6,6 +6,7 @@ import {
   CurrencyCode,
   Goal,
   Payment,
+  PAYMENT_CATEGORIES,
   Purchase,
   Recurrence,
   Transaction,
@@ -18,6 +19,13 @@ const FINANCE_DATA_SYNC_USER_KEY = 'vibe_finance_sync_user_id';
 const ACCOUNT_TYPES: AccountType[] = ['checking', 'credit', 'savings', 'deposit', 'cash', 'crypto', 'debt'];
 const RECURRENCES: Recurrence[] = ['none', 'weekly', 'monthly', 'yearly'];
 type DatabaseRow = Record<string, unknown>;
+const REMOVED_CORRUPT_TRANSACTION_IDS = new Set([
+  '9b957b44-6b51-48a6-a26a-52c0358ffd6f',
+]);
+
+function isExplicitlyRemovedTransaction(transaction: Pick<Transaction, 'id'>): boolean {
+  return REMOVED_CORRUPT_TRANSACTION_IDS.has(String(transaction.id));
+}
 
 function migrateGoal(goal: Goal): Goal {
   const createdAt = typeof goal.createdAt === 'string' && Number.isFinite(Date.parse(goal.createdAt))
@@ -145,10 +153,18 @@ function mapTransactionRow(row: DatabaseRow): Transaction {
     recurrence: RECURRENCES.find(recurrence => recurrence === row.recurrence),
     isRecurring: row.is_recurring === true,
     skipBalanceUpdate: row.skip_balance_update === true,
+    isTransfer: row.is_transfer === true,
   };
 }
 
 function mapTransactionToRow(transaction: Transaction, userId: string): DatabaseRow {
+  if (!isUuid(transaction.id)) {
+    throw new Error(`Cannot sync transaction: invalid transaction id "${String(transaction.id)}".`);
+  }
+  if (!isUuid(transaction.accountId)) {
+    throw new Error(`Cannot sync transaction ${transaction.id}: invalid account id "${String(transaction.accountId)}".`);
+  }
+
   return {
     id: transaction.id,
     user_id: userId,
@@ -163,6 +179,7 @@ function mapTransactionToRow(transaction: Transaction, userId: string): Database
     recurrence: transaction.recurrence ?? null,
     is_recurring: transaction.isRecurring ?? false,
     skip_balance_update: transaction.skipBalanceUpdate ?? false,
+    is_transfer: transaction.isTransfer ?? false,
   };
 }
 
@@ -232,6 +249,7 @@ function mapPaymentRow(row: DatabaseRow): Payment {
     recurrence: RECURRENCES.find(recurrence => recurrence === row.recurrence),
     isFlexible: row.is_flexible === true,
     accountId: asString(row.account_id),
+    category: PAYMENT_CATEGORIES.find(category => category === row.category) ?? 'other',
   };
 }
 
@@ -246,7 +264,16 @@ function mapPaymentToRow(payment: Payment, userId: string): DatabaseRow {
     recurrence: payment.recurrence ?? null,
     is_flexible: payment.isFlexible ?? false,
     account_id: payment.accountId ?? null,
+    category: payment.category ?? 'other',
   };
+}
+
+function isCategoryKeyName(value: unknown): boolean {
+  return typeof value === 'string' && /^cat_[a-z0-9_]+$/i.test(value.trim());
+}
+
+function isCategoryKeyPayment(payment: Pick<Payment, 'name'>): boolean {
+  return isCategoryKeyName(payment?.name);
 }
 
 function mapPurchaseRow(row: DatabaseRow): Purchase {
@@ -298,6 +325,71 @@ function mergeRemoteById<T extends { id: string }>(localItems: T[], remoteItems:
   return [...merged.values()];
 }
 
+function isUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+function normalizeLocalRowIds<T extends { id: string }>(items: T[]): T[] {
+  return items.map(item => isUuid(String(item.id))
+    ? item
+    : { ...item, id: crypto.randomUUID() });
+}
+
+function getAccountIdentityKey(account: Account): string {
+  return `${account.type ?? ''}|${account.bank ?? ''}|${String(account.name ?? '').trim().toLowerCase()}`;
+}
+
+function normalizeLegacyAccountIds(
+  localAccounts: Account[],
+  remoteAccounts: Account[],
+): { accounts: Account[]; idMap: Map<string, string> } {
+  const idMap = new Map<string, string>();
+  const legacyAccountsById = new Map(localAccounts
+    .filter(account => !isUuid(account.id))
+    .map(account => [String(account.id), account]));
+  const legacyIds = new Set(localAccounts
+    .map(account => String(account.id))
+    .filter(id => !isUuid(id)));
+
+  legacyIds.forEach(legacyId => {
+    const legacyAccount = legacyAccountsById.get(legacyId);
+    if (!legacyAccount) return;
+    const localMatches = localAccounts.filter(account =>
+      !isUuid(account.id) && getAccountIdentityKey(account) === getAccountIdentityKey(legacyAccount)
+    );
+    const remoteMatches = remoteAccounts.filter(account =>
+      getAccountIdentityKey(account) === getAccountIdentityKey(legacyAccount)
+    );
+    const matchingRemote = localMatches.length === 1 && remoteMatches.length === 1
+      ? remoteMatches[0]
+      : undefined;
+
+    idMap.set(legacyId, matchingRemote?.id ?? crypto.randomUUID());
+  });
+
+  return {
+    accounts: localAccounts.map(account => ({
+      ...account,
+      id: idMap.get(String(account.id)) ?? account.id,
+    })),
+    idMap,
+  };
+}
+
+function formatSyncError(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'object' && error !== null) {
+    const record = error as Record<string, unknown>;
+    const code = typeof record.code === 'string' ? record.code : '';
+    const message = typeof record.message === 'string' ? record.message : '';
+    const details = typeof record.details === 'string' ? record.details : '';
+    const hint = typeof record.hint === 'string' ? record.hint : '';
+    const description = [message, details, hint].filter(Boolean).join(' — ');
+    return [code, description].filter(Boolean).join(': ') || 'Unknown synchronization error.';
+  }
+  return typeof error === 'string' ? error : 'Unknown synchronization error.';
+}
+
 async function fetchUserRows(tableName: string, userId: string): Promise<DatabaseRow[]> {
   if (!supabase) throw new Error('Supabase is not configured.');
 
@@ -329,6 +421,7 @@ export const defaultCategories: Category[] = [
   { id: 'inc_4', name: 'cat_cashback', icon: 'Box', type: 'income', color: 'green' },
   { id: 'inc_sales', name: 'cat_sales', icon: 'ShoppingBag', type: 'income', color: 'amber' },
   { id: 'inc_5', name: 'cat_other_income', icon: 'Box', type: 'income', color: 'neutral' },
+  { id: 'inc_transfer', name: 'cat_transfer', icon: 'Repeat', type: 'income', color: 'neutral' },
   
   // ================= EXPENSES (PARENTS & SUBCATEGORIES) =================
   // 1. Еда и напитки
@@ -384,7 +477,8 @@ export const defaultCategories: Category[] = [
   { id: 'exp_payments', name: 'cat_payments', icon: 'Landmark', type: 'expense', color: 'neutral', isParent: true },
   { id: 'exp_loans', name: 'cat_loans', icon: 'Percent', type: 'expense', color: 'red', parentId: 'exp_payments' },
   { id: 'exp_presents', name: 'cat_presents', icon: 'Gift', type: 'expense', color: 'green', parentId: 'exp_payments' },
-  { id: 'exp_other', name: 'cat_other_expenses', icon: 'Box', type: 'expense', color: 'neutral', parentId: 'exp_payments' }
+  { id: 'exp_other', name: 'cat_other_expenses', icon: 'Box', type: 'expense', color: 'neutral', parentId: 'exp_payments' },
+  { id: 'exp_transfer', name: 'cat_transfer', icon: 'Repeat', type: 'expense', color: 'neutral' }
 ];
 
 export function useFinanceStore(userId: string | null = null) {
@@ -427,7 +521,9 @@ export function useFinanceStore(userId: string | null = null) {
   
   const [transactions, setTransactions] = useState<Transaction[]>(() => {
     const saved = localStorage.getItem('vibe_transactions');
-    return saved ? JSON.parse(saved) : [];
+    return saved
+      ? (JSON.parse(saved) as Transaction[]).filter(transaction => !isExplicitlyRemovedTransaction(transaction))
+      : [];
   });
 
   const [salary, setSalary] = useState<number>(() => {
@@ -450,22 +546,32 @@ export function useFinanceStore(userId: string | null = null) {
 
   const [accounts, setAccounts] = useState<Account[]>(() => {
     const saved = localStorage.getItem('vibe_accounts');
-    return saved ? JSON.parse(saved) : [];
+    return saved
+      ? (JSON.parse(saved) as Account[]).filter(account => !isCategoryKeyName(account?.name))
+      : [];
   });
 
   const [payments, setPayments] = useState<Payment[]>(() => {
     const saved = localStorage.getItem('vibe_payments');
-    return saved ? JSON.parse(saved) : [];
+    return saved
+      ? (JSON.parse(saved) as Payment[]).filter(payment => !isCategoryKeyPayment(payment))
+      : [];
   });
 
   const [goals, setGoals] = useState<Goal[]>(() => {
     const saved = localStorage.getItem('vibe_goals');
-    return saved ? (JSON.parse(saved) as Goal[]).map(migrateGoal) : [];
+    return saved
+      ? (JSON.parse(saved) as Goal[])
+        .filter(goal => !isCategoryKeyName(goal?.name))
+        .map(migrateGoal)
+      : [];
   });
 
   const [purchases, setPurchases] = useState<Purchase[]>(() => {
     const saved = localStorage.getItem('vibe_purchases');
-    return saved ? JSON.parse(saved) : [];
+    return saved
+      ? (JSON.parse(saved) as Purchase[]).filter(purchase => !isCategoryKeyName(purchase?.name))
+      : [];
   });
 
   const financeDataRef = useRef({
@@ -570,24 +676,58 @@ export function useFinanceStore(userId: string | null = null) {
       if (settingsResult.error) throw settingsResult.error;
       if (!active) return;
 
-      const remoteAccounts = accountRows.map(mapAccountRow);
+      const remoteAccountsFromDatabase = accountRows.map(mapAccountRow);
+      const remoteAccounts = remoteAccountsFromDatabase.filter(account => !isCategoryKeyName(account.name));
       const remoteCategories = categoryRows.map(mapCategoryRow);
-      const remoteTransactions = transactionRows.map(mapTransactionRow);
-      const remoteGoals = goalRows.map(mapGoalRow);
-      const remotePayments = paymentRows.map(mapPaymentRow);
-      const remotePurchases = purchaseRows.map(mapPurchaseRow);
+      const remoteTransactionsFromDatabase = transactionRows.map(mapTransactionRow);
+      const remoteTransactions = remoteTransactionsFromDatabase
+        .filter(transaction => !isExplicitlyRemovedTransaction(transaction));
+      const remoteGoalsFromDatabase = goalRows.map(mapGoalRow);
+      const remoteGoals = remoteGoalsFromDatabase.filter(goal => !isCategoryKeyName(goal.name));
+      const remotePaymentsFromDatabase = paymentRows.map(mapPaymentRow);
+      const remotePayments = remotePaymentsFromDatabase.filter(payment => !isCategoryKeyPayment(payment));
+      const remotePurchasesFromDatabase = purchaseRows.map(mapPurchaseRow);
+      const remotePurchases = remotePurchasesFromDatabase.filter(purchase => !isCategoryKeyName(purchase.name));
       const remoteSettingsRow = settingsResult.data as DatabaseRow | null;
       const remoteSettings = remoteSettingsRow ? mapUserSettingsRow(remoteSettingsRow) : null;
       const remoteSalary = remoteSettingsRow ? asNumber(remoteSettingsRow.monthly_salary) : null;
       const localOwner = localStorage.getItem(FINANCE_DATA_SYNC_USER_KEY);
       const canUseLocalData = !localOwner || localOwner === userId;
       const localData = financeDataRef.current;
-      const localAccounts = canUseLocalData ? localData.accounts : [];
-      const localTransactions = canUseLocalData ? localData.transactions : [];
+      const { accounts: localAccounts, idMap: localAccountIdMap } = canUseLocalData
+        ? normalizeLegacyAccountIds(
+          localData.accounts.filter(account => !isCategoryKeyName(account.name)),
+          remoteAccounts,
+        )
+        : { accounts: [], idMap: new Map<string, string>() };
+      const mapLocalAccountId = (id: string | undefined) => id
+        ? (localAccountIdMap.get(String(id)) ?? id)
+        : id;
+      const localTransactions = canUseLocalData
+        ? normalizeLocalRowIds(localData.transactions
+          .filter(transaction => !isExplicitlyRemovedTransaction(transaction))
+          .map(transaction => ({
+            ...transaction,
+            accountId: mapLocalAccountId(transaction.accountId) ?? transaction.accountId,
+          })))
+        : [];
       const localCategories = canUseLocalData ? localData.categories : defaultCategories;
-      const localGoals = canUseLocalData ? localData.goals : [];
-      const localPayments = canUseLocalData ? localData.payments : [];
-      const localPurchases = canUseLocalData ? localData.purchases : [];
+      const localGoals = canUseLocalData
+        ? normalizeLocalRowIds(localData.goals
+          .filter(goal => !isCategoryKeyName(goal.name))
+          .map(goal => ({
+          ...goal,
+          linkedAccountId: mapLocalAccountId(goal.linkedAccountId),
+          })))
+        : [];
+      const localPayments = canUseLocalData
+        ? normalizeLocalRowIds(localData.payments
+          .filter(payment => !isCategoryKeyPayment(payment))
+          .map(payment => ({ ...payment, accountId: mapLocalAccountId(payment.accountId) })))
+        : [];
+      const localPurchases = canUseLocalData
+        ? normalizeLocalRowIds(localData.purchases.filter(purchase => !isCategoryKeyName(purchase.name)))
+        : [];
       const resolvedAccounts = mergeRemoteById(localAccounts, remoteAccounts);
       const resolvedTransactions = mergeRemoteById(localTransactions, remoteTransactions);
       const resolvedCategories = mergeRemoteById(localCategories, remoteCategories);
@@ -603,21 +743,21 @@ export function useFinanceStore(userId: string | null = null) {
       const resolvedSalary = remoteSalary ?? (canUseLocalData ? localData.salary : 0);
 
       lastSyncedSignaturesRef.current = {
-        accounts: JSON.stringify(remoteAccounts),
+        accounts: JSON.stringify(remoteAccountsFromDatabase),
         categories: JSON.stringify(remoteCategories),
-        transactions: JSON.stringify(remoteTransactions),
-        goals: JSON.stringify(remoteGoals),
-        payments: JSON.stringify(remotePayments),
-        purchases: JSON.stringify(remotePurchases),
+        transactions: JSON.stringify(remoteTransactionsFromDatabase),
+        goals: JSON.stringify(remoteGoalsFromDatabase),
+        payments: JSON.stringify(remotePaymentsFromDatabase),
+        purchases: JSON.stringify(remotePurchasesFromDatabase),
         settings: remoteSettingsRow ? JSON.stringify({ settings: remoteSettings, salary: remoteSalary }) : null,
       };
       lastSyncedIdsRef.current = {
-        accounts: remoteAccounts.map(item => item.id),
+        accounts: remoteAccountsFromDatabase.map(item => item.id),
         categories: remoteCategories.map(item => item.id),
-        transactions: remoteTransactions.map(item => item.id),
-        goals: remoteGoals.map(item => item.id),
-        payments: remotePayments.map(item => item.id),
-        purchases: remotePurchases.map(item => item.id),
+        transactions: remoteTransactionsFromDatabase.map(item => item.id),
+        goals: remoteGoalsFromDatabase.map(item => item.id),
+        payments: remotePaymentsFromDatabase.map(item => item.id),
+        purchases: remotePurchasesFromDatabase.map(item => item.id),
       };
       localStorage.setItem(FINANCE_DATA_SYNC_USER_KEY, userId);
       setAccounts(resolvedAccounts);
@@ -635,7 +775,7 @@ export function useFinanceStore(userId: string | null = null) {
     loadUserData().catch(error => {
       if (!active) return;
       setSyncStatus('error');
-      setSyncError(error instanceof Error ? error.message : String(error));
+      setSyncError(formatSyncError(error));
     });
 
     return () => {
@@ -734,7 +874,7 @@ export function useFinanceStore(userId: string | null = null) {
       } catch (error) {
         if (!active) return;
         setSyncStatus('error');
-        setSyncError(error instanceof Error ? error.message : String(error));
+        setSyncError(formatSyncError(error));
       }
     }, 2000);
 
@@ -764,7 +904,7 @@ export function useFinanceStore(userId: string | null = null) {
     const reportRealtimeError = (error: unknown) => {
       if (!active) return;
       setSyncStatus('error');
-      setSyncError(error instanceof Error ? error.message : String(error));
+      setSyncError(formatSyncError(error));
     };
 
     const listenToTable = <T extends { id: string }>(
@@ -918,9 +1058,9 @@ export function useFinanceStore(userId: string | null = null) {
   };
 
   const addTransaction = (transaction: Omit<Transaction, 'id'>) => {
-    setTransactions([...transactions, { ...transaction, id: crypto.randomUUID() }]);
+    setTransactions(items => [...items, { ...transaction, id: crypto.randomUUID() }]);
     if (!transaction.skipBalanceUpdate) {
-      setAccounts(accounts.map(acc => {
+      setAccounts(items => items.map(acc => {
         if (acc.id === transaction.accountId) {
           return { 
             ...acc, 
@@ -952,9 +1092,9 @@ export function useFinanceStore(userId: string | null = null) {
   const removeTransaction = (id: string) => {
     const transaction = transactions.find(t => t.id === id);
     if (transaction) {
-      setTransactions(transactions.filter(t => t.id !== id));
+      setTransactions(items => items.filter(t => t.id !== id));
       if (!transaction.skipBalanceUpdate) {
-        setAccounts(accounts.map(acc => {
+        setAccounts(items => items.map(acc => {
           if (acc.id === transaction.accountId) {
             return { 
               ...acc, 
@@ -986,7 +1126,7 @@ export function useFinanceStore(userId: string | null = null) {
     let nextAccounts = [...accounts];
     let nextCategories = [...categories];
     let nextPayments = [...payments];
-    let nextGoals = [...goals];
+    let nextGoals = goals.filter(goal => !isCategoryKeyName(goal.name));
     let nextPurchases = [...purchases];
     let nextTransactions = [...transactions];
 
@@ -1060,7 +1200,9 @@ export function useFinanceStore(userId: string | null = null) {
     // 4. Goals
     if (payload.goals && payload.goals.length > 0) {
       if (mode === 'replace') {
-        nextGoals = payload.goals.map(migrateGoal);
+        nextGoals = payload.goals
+          .filter(goal => !isCategoryKeyName(goal.name))
+          .map(migrateGoal);
         stats.goals = payload.goals.length;
       } else {
         payload.goals.forEach(g => {
@@ -1106,11 +1248,13 @@ export function useFinanceStore(userId: string | null = null) {
 
     // 7. Transactions
     if (payload.transactions && payload.transactions.length > 0) {
-      const txsToApply = payload.transactions.map(t => ({
-        ...t,
-        id: t.id || crypto.randomUUID(),
-        skipBalanceUpdate: skipBalanceUpdate || t.skipBalanceUpdate
-      }));
+      const txsToApply = payload.transactions
+        .filter(transaction => !isExplicitlyRemovedTransaction(transaction))
+        .map(t => ({
+          ...t,
+          id: t.id || crypto.randomUUID(),
+          skipBalanceUpdate: skipBalanceUpdate || t.skipBalanceUpdate
+        }));
 
       if (mode === 'replace') {
         nextTransactions = txsToApply;
@@ -1167,6 +1311,35 @@ export function useFinanceStore(userId: string | null = null) {
       setGoals(nextGoals);
       setPayments(nextPayments);
     }
+
+    const { accounts: sanitizedAccounts, idMap: accountIdMap } = normalizeLegacyAccountIds(
+      nextAccounts.filter(account => !isCategoryKeyName(account.name)),
+      [],
+    );
+    const remapAccountId = (id: string | undefined) => id
+      ? (accountIdMap.get(String(id)) ?? id)
+      : id;
+    nextAccounts = sanitizedAccounts;
+    nextTransactions = normalizeLocalRowIds(nextTransactions.map(transaction => ({
+      ...transaction,
+      accountId: remapAccountId(transaction.accountId) ?? transaction.accountId,
+    })));
+    nextGoals = normalizeLocalRowIds(nextGoals
+      .filter(goal => !isCategoryKeyName(goal.name))
+      .map(goal => ({
+      ...goal,
+      linkedAccountId: remapAccountId(goal.linkedAccountId),
+      })));
+    nextPayments = normalizeLocalRowIds(nextPayments
+      .filter(payment => !isCategoryKeyPayment(payment))
+      .map(payment => ({ ...payment, accountId: remapAccountId(payment.accountId) })));
+    nextPurchases = normalizeLocalRowIds(nextPurchases.filter(purchase => !isCategoryKeyName(purchase.name)));
+
+    setAccounts(nextAccounts);
+    setTransactions(nextTransactions);
+    setGoals(nextGoals);
+    setPayments(nextPayments);
+    setPurchases(nextPurchases);
 
     return stats;
   };
@@ -1248,6 +1421,9 @@ export function useFinanceStore(userId: string | null = null) {
     resetFinanceData,
     syncStatus,
     syncError,
+    syncProblemTransactions: transactions.filter(transaction =>
+      !isUuid(String(transaction.id)) || !isUuid(String(transaction.accountId))
+    ),
     isForeignLocalData,
     retrySync: () => setSyncRetry(value => value + 1),
   };

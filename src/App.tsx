@@ -3,8 +3,8 @@ import { useFinanceStore } from './hooks/useFinanceStore';
 import { useSettingsStore } from './hooks/useSettingsStore';
 import { useTranslation, TxKey } from './i18n';
 import { motion, AnimatePresence } from 'motion/react';
-import { Plus, Building2, Tag, ArrowUpCircle, ArrowDownCircle, Search, Trash2, Wallet, CalendarDays, TrendingUp, CheckCircle2, Circle, Calculator, PiggyBank, Pencil, Landmark, Banknote, Bitcoin, CreditCard, Briefcase, Percent, Handshake, Repeat, Target, Bell, Download, Upload, ShoppingBag, LayoutDashboard, X, ShieldCheck, Zap, ArrowUpRight, ArrowDownRight, Compass, SlidersHorizontal, Filter, ChevronDown, ChevronLeft, ChevronRight, Calendar, BarChart3, PieChart as PieChartIcon, Check, RefreshCw, ArrowUpDown, ArrowDownWideNarrow, ArrowUpNarrowWide, ArrowRight, Layers, Sparkles, Clock, LogOut, GripVertical } from 'lucide-react';
-import { Account, Payment, Goal, AccountType, CurrencyCode, Recurrence, UserSettings } from './types';
+import { Plus, Building2, Tag, ArrowUpCircle, ArrowDownCircle, Search, Trash2, Wallet, CalendarDays, TrendingUp, CheckCircle2, Circle, Calculator, PiggyBank, Pencil, Landmark, Banknote, Bitcoin, CreditCard, Briefcase, Percent, Handshake, Repeat, Target, Bell, Download, Upload, ShoppingBag, LayoutDashboard, X, ShieldCheck, Zap, ArrowUpRight, ArrowDownRight, Compass, SlidersHorizontal, Filter, ChevronDown, ChevronLeft, ChevronRight, Calendar, BarChart3, PieChart as PieChartIcon, Check, RefreshCw, ArrowUpDown, ArrowDownWideNarrow, ArrowUpNarrowWide, ArrowRight, Layers, Sparkles, Clock, LogOut, GripVertical, Info, Car, Home, Play, Wifi } from 'lucide-react';
+import { Account, Category, Payment, PaymentCategory, PAYMENT_CATEGORIES, Goal, AccountType, CurrencyCode, Recurrence, UserSettings } from './types';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend, BarChart, Bar, XAxis, YAxis, CartesianGrid, AreaChart, Area } from 'recharts';
 import { NewTransactionForm as TransactionForm, CategoryForm, BankSelectorModal, FULL_BANKS, IconMap, CATEGORY_COLORS, getCategoryMeta } from './TransactionForms';
 import { ExportModal } from './ExportModal';
@@ -278,9 +278,11 @@ function TransactionManager({ transactions, categories, accounts, onAdd, onEdit,
 
   // Transaction form state
   const [amount, setAmount] = useState('');
-  const [type, setType] = useState<'income' | 'expense'>('expense');
+  const [type, setType] = useState<'income' | 'expense' | 'transfer'>('expense');
   const [categoryId, setCategoryId] = useState('');
   const [accountId, setAccountId] = useState('');
+  const [transferToAccountId, setTransferToAccountId] = useState('');
+  const [formError, setFormError] = useState('');
   const [date, setDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [note, setNote] = useState('');
   const [isRecurring, setIsRecurring] = useState(false);
@@ -294,7 +296,7 @@ function TransactionManager({ transactions, categories, accounts, onAdd, onEdit,
   const [catParentId, setCatParentId] = useState('');
   const [catColor, setCatColor] = useState('orange');
 
-  const startAdding = (initialType?: 'income' | 'expense') => {
+  const startAdding = (initialType?: 'income' | 'expense' | 'transfer') => {
     if (accounts.length === 0) {
       alert(lang === 'ru' ? 'Сначала добавьте хотя бы один счет' : 'Please add an account first');
       return;
@@ -306,6 +308,8 @@ function TransactionManager({ transactions, categories, accounts, onAdd, onEdit,
     const availableCats = categories.filter((c: any) => c.type === defaultType);
     setCategoryId(availableCats[0]?.id || '');
     setAccountId(accounts[0].id);
+    setTransferToAccountId(accounts.find((account: Account) => account.id !== accounts[0].id)?.id || '');
+    setFormError('');
     setDate(new Date().toISOString().split('T')[0]);
     setNote('');
     setIsRecurring(false);
@@ -319,11 +323,60 @@ function TransactionManager({ transactions, categories, accounts, onAdd, onEdit,
 
   const handleSubmit = (e: any) => {
     e.preventDefault();
-    if (!amount || !categoryId || !accountId || !date) return;
+    if (!amount || !date) {
+      if (type === 'transfer') setFormError(t('transfer_amount_error'));
+      return;
+    }
     
     const numericAmount = parseFloat(amount);
-    if (isNaN(numericAmount) || numericAmount <= 0) return;
+    if (isNaN(numericAmount) || numericAmount <= 0) {
+      if (type === 'transfer') setFormError(t('transfer_amount_error'));
+      return;
+    }
 
+    if (type === 'transfer') {
+      if (!accountId || !transferToAccountId) {
+        setFormError(t('transfer_accounts_error'));
+        return;
+      }
+      if (accountId === transferToAccountId) {
+        setFormError(t('transfer_same_account_error'));
+        return;
+      }
+
+      const sourceCategory = categories.find((category: Category) => category.id === 'exp_transfer');
+      const destinationCategory = categories.find((category: Category) => category.id === 'inc_transfer');
+      if (!sourceCategory || !destinationCategory) {
+        setFormError(t('transfer_category_error'));
+        return;
+      }
+
+      const transfer = {
+        amount: numericAmount,
+        date,
+        note,
+        isRecurring: false,
+        recurrence: 'none' as const,
+        skipBalanceUpdate: false,
+        isTransfer: true,
+      };
+      onAdd({
+        ...transfer,
+        type: 'expense',
+        categoryId: sourceCategory.id,
+        accountId,
+      });
+      onAdd({
+        ...transfer,
+        type: 'income',
+        categoryId: destinationCategory.id,
+        accountId: transferToAccountId,
+      });
+      setEditingId(null);
+      return;
+    }
+
+    if (!categoryId || !accountId) return;
     const data: any = {
       amount: numericAmount,
       type,
@@ -402,7 +455,7 @@ function TransactionManager({ transactions, categories, accounts, onAdd, onEdit,
   // Apply all filters
   const filteredTransactions = transactions.filter((tx: any) => {
     // Type filter
-    if (typeFilter !== 'all' && tx.type !== typeFilter) return false;
+    if (typeFilter !== 'all' && (tx.isTransfer || tx.type !== typeFilter)) return false;
 
     // Category filter (Matches either specific subcategory OR parent category and its children)
     if (categoryFilter !== 'all') {
@@ -502,11 +555,11 @@ function TransactionManager({ transactions, categories, accounts, onAdd, onEdit,
 
   // Aggregate stats for filtered list
   const totalFilteredIncome = filteredTransactions
-    .filter((tx: any) => tx.type === 'income')
+    .filter((tx: any) => tx.type === 'income' && !tx.isTransfer)
     .reduce((sum: number, tx: any) => sum + tx.amount, 0);
 
   const totalFilteredExpense = filteredTransactions
-    .filter((tx: any) => tx.type === 'expense')
+    .filter((tx: any) => tx.type === 'expense' && !tx.isTransfer)
     .reduce((sum: number, tx: any) => sum + tx.amount, 0);
 
   const filteredNet = totalFilteredIncome - totalFilteredExpense;
@@ -708,10 +761,12 @@ function TransactionManager({ transactions, categories, accounts, onAdd, onEdit,
       }
 
       map[dateKey].transactions.push(tx);
-      if (tx.type === 'income') {
-        map[dateKey].totalIncome += tx.amount;
-      } else {
-        map[dateKey].totalExpense += tx.amount;
+      if (!tx.isTransfer) {
+        if (tx.type === 'income') {
+          map[dateKey].totalIncome += tx.amount;
+        } else {
+          map[dateKey].totalExpense += tx.amount;
+        }
       }
     });
 
@@ -1006,8 +1061,10 @@ function TransactionManager({ transactions, categories, accounts, onAdd, onEdit,
             type={type} setType={setType}
             categoryId={categoryId} setCategoryId={setCategoryId}
             accountId={accountId} setAccountId={setAccountId}
+            transferToAccountId={transferToAccountId} setTransferToAccountId={setTransferToAccountId}
             date={date} setDate={setDate}
             note={note} setNote={setNote}
+            formError={formError} setFormError={setFormError}
             isRecurring={isRecurring} setIsRecurring={setIsRecurring}
             recurrence={recurrence} setRecurrence={setRecurrence}
             skipBalanceUpdate={skipBalanceUpdate} setSkipBalanceUpdate={setSkipBalanceUpdate}
@@ -1021,7 +1078,7 @@ function TransactionManager({ transactions, categories, accounts, onAdd, onEdit,
             currency={currency}
             lang={lang}
             onAddCategory={(presetParentId?: string | null) => {
-              setCatType(type);
+              setCatType(type === 'income' ? 'income' : 'expense');
               setCatParentId(presetParentId || '');
               setIsAddingCategory(true);
             }}
@@ -1138,18 +1195,19 @@ function TransactionManager({ transactions, categories, accounts, onAdd, onEdit,
                   {group.dateTitle}
                 </span>
                 <div className="flex items-center gap-2 font-mono text-xs tabular-nums">
-                  {group.totalIncome > 0 && (
-                    <span className="text-emerald-400 font-medium">
-                      +{formatMoney(group.totalIncome, currency, lang)}
-                    </span>
-                  )}
-                  {group.totalExpense > 0 && (
-                    <span className="text-neutral-400 font-medium">
-                      -{formatMoney(group.totalExpense, currency, lang)}
-                    </span>
-                  )}
-                  {group.totalIncome === 0 && group.totalExpense === 0 && (
+                  {group.totalIncome === 0 && group.totalExpense === 0 ? (
                     <span className="text-neutral-500 font-medium">0 {currency}</span>
+                  ) : (
+                    <span className={`font-medium ${
+                      group.totalIncome - group.totalExpense < 0
+                        ? 'text-rose-400'
+                        : group.totalIncome - group.totalExpense > 0
+                          ? 'text-emerald-400'
+                          : 'text-neutral-400'
+                    }`}>
+                      {group.totalIncome - group.totalExpense > 0 ? '+' : group.totalIncome - group.totalExpense < 0 ? '-' : ''}
+                      {formatMoney(Math.abs(group.totalIncome - group.totalExpense), currency, lang)}
+                    </span>
                   )}
                 </div>
               </div>
@@ -1244,6 +1302,7 @@ function TransactionManager({ transactions, categories, accounts, onAdd, onEdit,
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'accounts' | 'purchases' | 'payments' | 'transactions'>('dashboard');
+  const [isSyncDetailsOpen, setIsSyncDetailsOpen] = useState(false);
   const { session, isLoading: isAuthLoading, error: authError, setError: setAuthError, signOut } = useSupabaseAuth();
   const [isGuest, setIsGuest] = useState(false);
   const { language, setLanguage, currency, setCurrency } = useSettingsStore();
@@ -1260,6 +1319,7 @@ export default function App() {
     resetFinanceData,
     syncStatus,
     syncError,
+    syncProblemTransactions,
     isForeignLocalData,
     retrySync
   } = useFinanceStore(isGuest ? null : session?.user.id || null);
@@ -1310,15 +1370,7 @@ export default function App() {
   const next30Days = new Date(today);
   next30Days.setDate(next30Days.getDate() + 30);
 
-  const displayPayments = payments.filter(p => {
-    if (p.isFlexible) return true;
-    const d = new Date(p.date + 'T00:00:00');
-    d.setHours(0,0,0,0);
-    if (!p.recurrence || p.recurrence === 'none') {
-      return d >= today;
-    }
-    return true;
-  });
+  const displayPayments = payments;
 
   const totalObligations = displayPayments.reduce((sum, p) => {
     if (!p.isActive) return sum;
@@ -1534,20 +1586,26 @@ export default function App() {
             <p className="truncate text-xs font-medium text-neutral-300">
               {session?.user.email || (language === 'ru' ? 'Гостевой режим' : 'Guest mode')}
             </p>
-            <p
-              className={`truncate text-[10px] ${syncStatus === 'error' ? 'text-rose-400' : 'text-neutral-500'}`}
-              title={syncError || undefined}
-            >
-              {isGuest
-                ? (language === 'ru' ? 'Данные только на этом устройстве' : 'Data stays on this device')
-                : syncStatus === 'loading'
-                  ? (language === 'ru' ? 'Загрузка данных…' : 'Loading data…')
-                  : syncStatus === 'saving'
-                    ? (language === 'ru' ? 'Синхронизация…' : 'Syncing…')
-                    : syncStatus === 'error'
-                      ? (language === 'ru' ? 'Ошибка синхронизации' : 'Sync error')
+            {syncStatus === 'error' ? (
+              <button
+                type="button"
+                onClick={() => setIsSyncDetailsOpen(true)}
+                className="block max-w-full truncate text-left text-[10px] text-rose-400 hover:text-rose-300"
+                title={syncError || undefined}
+              >
+                {language === 'ru' ? 'Ошибка синхронизации · Подробнее' : 'Sync error · Details'}
+              </button>
+            ) : (
+              <p className="truncate text-[10px] text-neutral-500">
+                {isGuest
+                  ? (language === 'ru' ? 'Данные только на этом устройстве' : 'Data stays on this device')
+                  : syncStatus === 'loading'
+                    ? (language === 'ru' ? 'Загрузка данных…' : 'Loading data…')
+                    : syncStatus === 'saving'
+                      ? (language === 'ru' ? 'Синхронизация…' : 'Syncing…')
                       : (language === 'ru' ? 'Синхронизировано' : 'Synced')}
-            </p>
+              </p>
+            )}
             {syncStatus === 'error' && syncError && (
               <p role="alert" className="max-w-40 truncate text-[10px] text-rose-400" title={syncError}>
                 {syncError}
@@ -1576,6 +1634,62 @@ export default function App() {
               : (language === 'ru' ? 'Войти' : 'Sign in')}
           </button>
         </div>
+
+        <AnimatePresence>
+          {isSyncDetailsOpen && (
+            <Modal
+              title={language === 'ru' ? 'Проблемы синхронизации' : 'Sync issues'}
+              onClose={() => setIsSyncDetailsOpen(false)}
+            >
+              <div className="flex flex-col gap-4">
+                <p role="alert" className="break-words rounded-lg border border-rose-500/20 bg-rose-500/5 p-3 text-sm text-rose-300">
+                  {syncError || (language === 'ru' ? 'Неизвестная ошибка синхронизации.' : 'Unknown synchronization error.')}
+                </p>
+                {syncProblemTransactions.length > 0 ? (
+                  <div className="flex flex-col gap-2">
+                    <h4 className="text-sm font-medium text-neutral-200">
+                      {language === 'ru' ? 'Операции с некорректными идентификаторами' : 'Transactions with invalid identifiers'}
+                    </h4>
+                    {syncProblemTransactions.map(transaction => (
+                      <div key={transaction.id} className="rounded-xl border border-[#30363d] bg-[#0d1117] p-3">
+                        <p className="break-all text-xs text-neutral-300">
+                          {language === 'ru' ? 'Операция:' : 'Transaction:'} {transaction.id}
+                        </p>
+                        <p className="mt-1 break-all text-xs text-neutral-500">
+                          account_id: {String(transaction.accountId)}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => removeTransaction(transaction.id)}
+                          className="mt-3 inline-flex items-center gap-2 rounded-lg border border-rose-500/30 px-3 py-2 text-xs font-medium text-rose-300 transition-colors hover:bg-rose-500/10"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          {language === 'ru' ? 'Удалить операцию' : 'Delete transaction'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-sm text-neutral-400">
+                    {language === 'ru'
+                      ? 'Некорректные операции автоматически не найдены. Проверьте текст ошибки выше.'
+                      : 'No malformed transactions were detected. Review the error above.'}
+                  </p>
+                )}
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={retrySync}
+                    className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-neutral-950 hover:bg-emerald-400"
+                  >
+                    <RefreshCw className="h-4 w-4" />
+                    {language === 'ru' ? 'Повторить синхронизацию' : 'Retry sync'}
+                  </button>
+                </div>
+              </div>
+            </Modal>
+          )}
+        </AnimatePresence>
 
         <div className="hidden lg:flex p-4 border-t border-[#30363d] flex-col gap-2.5 shrink-0">
           <div className="grid grid-cols-2 gap-2">
@@ -1763,16 +1877,13 @@ export default function App() {
               className="flex flex-col gap-6 max-w-[1280px] w-full mx-auto"
              >
                 <PaymentManager 
-                  payments={displayPayments.sort((a,b) => {
-                    if (a.isFlexible && !b.isFlexible) return -1;
-                    if (!a.isFlexible && b.isFlexible) return 1;
-                    if (a.isFlexible && b.isFlexible) return 0;
-                    return new Date(a.date!).getTime() - new Date(b.date!).getTime();
-                  })} 
+                  payments={displayPayments}
                   onAdd={addPayment} 
                   onEdit={editPayment}
                   onRemove={removePayment} 
                   onToggle={togglePaymentActive} 
+                  onAddTransaction={addTransaction}
+                  categories={categories}
                   t={t} 
                   currency={currency} 
                   lang={language} 
@@ -2406,8 +2517,8 @@ function AnalyticsManager({
     return txTime >= periodStartDate.getTime() && txTime <= periodEndDate.getTime();
   });
 
-  const periodExpenses = filteredTxs.filter((tx: any) => tx.type === 'expense');
-  const periodIncomes = filteredTxs.filter((tx: any) => tx.type === 'income');
+  const periodExpenses = filteredTxs.filter((tx: any) => tx.type === 'expense' && !tx.isTransfer);
+  const periodIncomes = filteredTxs.filter((tx: any) => tx.type === 'income' && !tx.isTransfer);
 
   const totalActualExpensesPeriod = periodExpenses.reduce((sum: number, tx: any) => sum + tx.amount, 0);
   const totalActualIncomePeriod = periodIncomes.reduce((sum: number, tx: any) => sum + tx.amount, 0);
@@ -2416,7 +2527,7 @@ function AnalyticsManager({
   const currentMonthLabel = currentMonthStart.toLocaleString(lang === 'ru' ? 'ru-RU' : 'en-US', { month: 'long', year: 'numeric' });
   const currentMonthExpenseTransactions = (transactions || []).filter((tx: any) => {
     const transactionDate = new Date(tx.date);
-    return tx.type === 'expense' && transactionDate >= currentMonthStart && transactionDate <= now;
+    return tx.type === 'expense' && !tx.isTransfer && transactionDate >= currentMonthStart && transactionDate <= now;
   });
   const currentMonthExpenses = currentMonthExpenseTransactions.reduce((sum: number, tx: any) => sum + tx.amount, 0);
   const currentMonthWeekdaySpending = Array.from({ length: 5 }, () => Array<number>(7).fill(0));
@@ -2467,7 +2578,7 @@ function AnalyticsManager({
   const recentMonthsStart = new Date(now.getFullYear(), now.getMonth() - 2, 1);
   const recentTransactions = (transactions || []).filter((tx: any) => {
     const transactionDate = new Date(tx.date);
-    return transactionDate >= recentMonthsStart && transactionDate <= now;
+    return !tx.isTransfer && transactionDate >= recentMonthsStart && transactionDate <= now;
   });
   const recentIncomeMonthsWithData = new Set(recentTransactions
     .filter((tx: any) => tx.type === 'income')
@@ -2591,7 +2702,7 @@ function AnalyticsManager({
   let runwayExpenseTotal = 0;
   (transactions || []).forEach((tx: any) => {
     const transactionDate = new Date(tx.date);
-    if (transactionDate < runwayPeriodStart || transactionDate > now) return;
+    if (tx.isTransfer || transactionDate < runwayPeriodStart || transactionDate > now) return;
     runwayObservedMonths.add(transactionDate.getFullYear() * 12 + transactionDate.getMonth());
     if (tx.type === 'expense') runwayExpenseTotal += tx.amount;
   });
@@ -3642,7 +3753,7 @@ function GoalManager({ goals, accounts, onAdd, onEdit, onRemove, t, currency, la
   };
 
   return (
-    <section className="flex flex-col bg-[#161b22] border border-[#30363d] rounded-xl p-3 sm:p-4 gap-3 shrink-0">
+    <section className="mx-auto flex w-full max-w-[1200px] flex-col bg-[#161b22] border border-[#30363d] rounded-xl p-3 sm:p-4 gap-3 shrink-0">
       <div className="flex items-center justify-between pb-1">
         <div className="flex items-center gap-2.5">
           <div className="p-1.5 bg-[#0d1117] rounded-lg text-emerald-500 border border-[#30363d]">
@@ -3723,11 +3834,14 @@ function GoalManager({ goals, accounts, onAdd, onEdit, onRemove, t, currency, la
                 </div>
                 
                 <div className="flex shrink-0 items-center gap-2 sm:gap-3">
-                  <div className="w-16 sm:w-24 h-2 bg-[#0d1117] rounded-full overflow-hidden shadow-inner hidden sm:block">
+                  <span className="font-semibold text-xs sm:text-sm text-neutral-300 tabular-nums">
+                    {formatMoney(currentSavedAmount, currency, lang)}
+                  </span>
+                  <div className="w-12 sm:w-16 md:w-24 h-2 bg-[#0d1117] rounded-full overflow-hidden shadow-inner">
                     <div className="h-full bg-emerald-500 transition-all duration-1000" style={{ width: `${progress}%` }} />
                   </div>
-                  <span className="font-semibold text-sm text-neutral-300 tabular-nums">
-                    {formatMoney(currentSavedAmount, currency, lang)}
+                  <span className="font-semibold text-xs sm:text-sm text-neutral-300 tabular-nums">
+                    {formatMoney(goal.targetAmount, currency, lang)}
                   </span>
                   <span className="text-xs font-semibold text-neutral-400 tabular-nums">
                     {progressPercent}%
@@ -4819,9 +4933,14 @@ function AccountManager({
         if (info) bankName = info.name;
       }
 
-      const totalBalance = bankAccounts
-        .filter(a => a.type !== 'debt')
-        .reduce((sum, a) => sum + (a.balance > 0 ? a.balance : 0), 0);
+      const totalBalance = bankAccounts.reduce((sum, account) => {
+        if (account.type === 'debt') return sum;
+        if (account.type === 'credit') {
+          const creditLimit = account.creditLimit || account.balance;
+          return sum - Math.max(0, creditLimit - account.balance);
+        }
+        return sum + Math.max(0, account.balance);
+      }, 0);
 
       const totalYield = bankAccounts.reduce((sum, a) => {
         if (!a.interestRate || a.balance <= 0) return sum;
@@ -4974,7 +5093,7 @@ function AccountManager({
         className="flex items-start justify-between gap-3 px-3 sm:px-4 py-3 hover:bg-[#30363d]/25 transition-all cursor-pointer group"
       >
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
             <span className="min-w-0 max-w-full truncate text-base font-medium text-neutral-100 transition-colors group-hover:text-emerald-400">
               {acc.name}
             </span>
@@ -5601,7 +5720,7 @@ function AccountManager({
 
 function PaymentForm({ 
   isNew, name, setName, amount, setAmount, date, setDate, recurrence, setRecurrence,
-  isFlexible, setIsFlexible, accountId, setAccountId, accounts, cancel, handleSubmit, onRemove, t 
+  isFlexible, setIsFlexible, category, setCategory, accountId, setAccountId, accounts, cancel, handleSubmit, onRemove, t
 }: any) {
   return (
     <Modal title={isNew ? t('add_plan') : t('edit_plan')} onClose={cancel}>
@@ -5664,8 +5783,29 @@ function PaymentForm({
               {isFlexible && <CheckCircle2 className="w-3.5 h-3.5 text-neutral-950" />}
             </div>
             <span className="text-xs font-medium text-neutral-400 group-hover:text-neutral-300">{t('flexible_expense')}</span>
+            <span
+              title={t('flexible_expense_tooltip')}
+              aria-label={t('flexible_expense_tooltip')}
+              className="cursor-help text-neutral-500 hover:text-neutral-300"
+            >
+              <Info className="h-3.5 w-3.5" />
+            </span>
           </label>
         </div>
+        <label className="flex flex-col gap-1.5 text-xs text-neutral-400">
+          <span>{t('payment_category_label')}</span>
+          <select
+            value={category}
+            onChange={e => setCategory(e.target.value as PaymentCategory)}
+            className="bg-[#0d1117] border border-[#30363d] rounded-xl px-4 py-2.5 outline-none focus:border-emerald-500/50 transition-colors text-neutral-300 w-full appearance-none"
+          >
+            {PAYMENT_CATEGORIES.map(paymentCategory => (
+              <option key={paymentCategory} value={paymentCategory}>
+                {t(`payment_category_${paymentCategory}` as TxKey)}
+              </option>
+            ))}
+          </select>
+        </label>
         <div className="grid grid-cols-1 gap-3">
           <select 
             value={accountId || ''} 
@@ -5690,7 +5830,7 @@ function PaymentForm({
   )
 }
 
-function PaymentManager({ payments, onAdd, onEdit, onRemove, onToggle, t, currency, lang, accounts }: any) {
+function PaymentManager({ payments, onAdd, onEdit, onRemove, onToggle, onAddTransaction, categories, t, currency, lang, accounts }: any) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [amount, setAmount] = useState('');
@@ -5698,6 +5838,168 @@ function PaymentManager({ payments, onAdd, onEdit, onRemove, onToggle, t, curren
   const [recurrence, setRecurrence] = useState<Recurrence>('none');
   const [isFlexible, setIsFlexible] = useState(false);
   const [accountId, setAccountId] = useState('');
+  const [category, setCategory] = useState<PaymentCategory>('other');
+  const [confirmingPayment, setConfirmingPayment] = useState<Payment | null>(null);
+  const [confirmationAmount, setConfirmationAmount] = useState('');
+  const [confirmationDate, setConfirmationDate] = useState('');
+  const [confirmationAccountId, setConfirmationAccountId] = useState('');
+  const [confirmationError, setConfirmationError] = useState('');
+
+  const beginPaymentConfirmation = (payment: Payment) => {
+    setConfirmingPayment(payment);
+    setConfirmationAmount(payment.amount.toString());
+    setConfirmationDate(payment.date || getLocalDateInputValue());
+    setConfirmationAccountId(
+      payment.accountId && accounts.some((account: Account) => account.id === payment.accountId)
+        ? payment.accountId
+        : ''
+    );
+    setConfirmationError('');
+  };
+
+  const closePaymentConfirmation = () => {
+    setConfirmingPayment(null);
+    setConfirmationError('');
+  };
+
+  const advanceScheduledDate = (scheduledDate: string, recurrence: Recurrence) => {
+    const dateToAdvance = new Date(`${scheduledDate}T00:00:00`);
+    if (Number.isNaN(dateToAdvance.getTime())) return '';
+
+    if (recurrence === 'weekly') {
+      dateToAdvance.setDate(dateToAdvance.getDate() + 7);
+      return getLocalDateInputValue(dateToAdvance);
+    }
+
+    const originalDay = dateToAdvance.getDate();
+    if (recurrence === 'monthly') {
+      const nextMonth = dateToAdvance.getMonth() + 1;
+      const nextYear = dateToAdvance.getFullYear() + Math.floor(nextMonth / 12);
+      const monthIndex = nextMonth % 12;
+      const lastDayOfNextMonth = new Date(nextYear, monthIndex + 1, 0).getDate();
+      return getLocalDateInputValue(new Date(nextYear, monthIndex, Math.min(originalDay, lastDayOfNextMonth)));
+    }
+
+    if (recurrence === 'yearly') {
+      const nextYear = dateToAdvance.getFullYear() + 1;
+      const lastDayOfNextYearMonth = new Date(nextYear, dateToAdvance.getMonth() + 1, 0).getDate();
+      return getLocalDateInputValue(new Date(
+        nextYear,
+        dateToAdvance.getMonth(),
+        Math.min(originalDay, lastDayOfNextYearMonth)
+      ));
+    }
+
+    return scheduledDate;
+  };
+
+  const handlePaymentConfirmation = (event: FormEvent) => {
+    event.preventDefault();
+    if (!confirmingPayment) return;
+
+    const confirmedAmount = Number(confirmationAmount);
+    if (!Number.isFinite(confirmedAmount) || confirmedAmount <= 0) {
+      setConfirmationError(t('payment_confirm_amount_error'));
+      return;
+    }
+    if (!confirmationDate) {
+      setConfirmationError(t('payment_confirm_date_error'));
+      return;
+    }
+
+    const selectedAccount = accounts.find((account: Account) => account.id === confirmationAccountId);
+    if (!selectedAccount) {
+      setConfirmationError(t('payment_confirm_account_error'));
+      return;
+    }
+
+    const transactionCategoryIds: Record<PaymentCategory, string> = {
+      subscriptions: 'exp_subs',
+      housing: 'exp_rent',
+      transport: 'exp_public_transport',
+      internet: 'exp_internet',
+      utilities: 'exp_utilities',
+      loans: 'exp_loans',
+      other: 'exp_other',
+    };
+    const requestedCategoryId = transactionCategoryIds[confirmingPayment.category || 'other'];
+    const transactionCategory = categories.find((item: Category) => (
+      item.id === requestedCategoryId && item.type === 'expense'
+    )) || categories.find((item: Category) => item.id === 'exp_other' && item.type === 'expense')
+      || categories.find((item: Category) => item.type === 'expense' && !item.isParent);
+    if (!transactionCategory) {
+      setConfirmationError(t('payment_confirm_category_error'));
+      return;
+    }
+
+    const recurrence = confirmingPayment.recurrence;
+    const isRecurringPayment = Boolean(recurrence && recurrence !== 'none');
+    const nextScheduledDate = recurrence && recurrence !== 'none'
+      ? advanceScheduledDate(confirmingPayment.date || confirmationDate, recurrence)
+      : null;
+    if (isRecurringPayment && !nextScheduledDate) {
+      setConfirmationError(t('payment_confirm_date_error'));
+      return;
+    }
+
+    onAddTransaction({
+      amount: confirmedAmount,
+      type: 'expense',
+      categoryId: transactionCategory.id,
+      accountId: selectedAccount.id,
+      date: confirmationDate,
+      note: confirmingPayment.name,
+    });
+
+    if (isRecurringPayment && nextScheduledDate) {
+      const { id, ...updatedPayment } = {
+        ...confirmingPayment,
+        amount: confirmedAmount,
+        date: nextScheduledDate,
+        accountId: selectedAccount.id,
+      };
+      onEdit(id, updatedPayment);
+    } else {
+      onRemove(confirmingPayment.id);
+    }
+    closePaymentConfirmation();
+  };
+
+  const deferPaymentConfirmation = () => {
+    if (
+      confirmingPayment
+      && !accounts.some((account: Account) => account.id === confirmingPayment.accountId)
+      && confirmationAccountId
+    ) {
+      const { id, ...updatedPayment } = {
+        ...confirmingPayment,
+        accountId: confirmationAccountId,
+      };
+      onEdit(id, updatedPayment);
+    }
+    closePaymentConfirmation();
+  };
+
+  const skipPaymentConfirmation = () => {
+    if (!confirmingPayment) return;
+
+    const recurrence = confirmingPayment.recurrence;
+    const nextScheduledDate = recurrence && recurrence !== 'none'
+      ? advanceScheduledDate(confirmingPayment.date || '', recurrence)
+      : null;
+    if (recurrence && recurrence !== 'none' && !nextScheduledDate) {
+      setConfirmationError(t('payment_confirm_date_error'));
+      return;
+    }
+
+    const { id, ...updatedPayment } = {
+      ...confirmingPayment,
+      isActive: false,
+      ...(nextScheduledDate ? { date: nextScheduledDate } : {}),
+    };
+    onEdit(id, updatedPayment);
+    closePaymentConfirmation();
+  };
 
   const startAdding = () => {
     setEditingId('new');
@@ -5707,6 +6009,7 @@ function PaymentManager({ payments, onAdd, onEdit, onRemove, onToggle, t, curren
     setRecurrence('none');
     setIsFlexible(false);
     setAccountId('');
+    setCategory('other');
   };
 
   const startEditing = (p: Payment) => {
@@ -5717,6 +6020,7 @@ function PaymentManager({ payments, onAdd, onEdit, onRemove, onToggle, t, curren
     setRecurrence(p.recurrence || 'none');
     setIsFlexible(p.isFlexible || false);
     setAccountId(p.accountId || '');
+    setCategory(p.category || 'other');
   };
 
   const cancel = () => {
@@ -5735,7 +6039,10 @@ function PaymentManager({ payments, onAdd, onEdit, onRemove, onToggle, t, curren
       recurrence: isFlexible ? 'monthly' : recurrence, 
       isFlexible,
       accountId: accountId || undefined,
-      isActive: true 
+      category,
+      isActive: editingId === 'new'
+        ? true
+        : payments.find((payment: Payment) => payment.id === editingId)?.isActive ?? true
     };
 
     if (editingId === 'new') {
@@ -5746,30 +6053,143 @@ function PaymentManager({ payments, onAdd, onEdit, onRemove, onToggle, t, curren
     setEditingId(null);
   };
 
-  const displayRecurrenceIcon = (rec?: Recurrence) => {
-    if (!rec || rec === 'none') return null;
-    return <Repeat className="w-4 h-4 text-emerald-400" />;
+  const isPaymentPending = (payment: Payment) =>
+    payment.isActive
+    && !payment.isFlexible
+    && payment.date !== undefined
+    && payment.date <= getLocalDateInputValue();
+
+  const getNextDueDate = (payment: Payment): Date | null => {
+    if (!payment.date || payment.isFlexible) return null;
+
+    const dueDate = new Date(`${payment.date}T00:00:00`);
+    if (Number.isNaN(dueDate.getTime())) return null;
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    dueDate.setHours(0, 0, 0, 0);
+
+    if (!payment.recurrence || payment.recurrence === 'none') {
+      return dueDate;
+    }
+
+    while (dueDate < today) {
+      if (payment.recurrence === 'weekly') dueDate.setDate(dueDate.getDate() + 7);
+      else if (payment.recurrence === 'monthly') dueDate.setMonth(dueDate.getMonth() + 1);
+      else if (payment.recurrence === 'yearly') dueDate.setFullYear(dueDate.getFullYear() + 1);
+      else return null;
+    }
+    return dueDate;
   };
 
-  const displayRecurrenceText = (rec?: Recurrence) => {
-    if (!rec || rec === 'none') return null;
-    return <span className="text-xs text-emerald-500 ml-1">({t(`rec_${rec}` as TxKey)})</span>;
+  const sortedPayments = [...payments].sort((a: Payment, b: Payment) => {
+    const aIsPending = isPaymentPending(a);
+    const bIsPending = isPaymentPending(b);
+    if (aIsPending !== bIsPending) return aIsPending ? -1 : 1;
+    if (a.isFlexible && !b.isFlexible) return -1;
+    if (!a.isFlexible && b.isFlexible) return 1;
+    const aDate = getNextDueDate(a);
+    const bDate = getNextDueDate(b);
+    if (!aDate && !bDate) return 0;
+    if (!aDate) return 1;
+    if (!bDate) return -1;
+    return aDate.getTime() - bDate.getTime();
+  });
+  const activePaymentCount = sortedPayments.filter((payment: Payment) => payment.isActive).length;
+  const activePaymentsTotal = sortedPayments.reduce(
+    (total: number, payment: Payment) => total + (payment.isActive ? payment.amount : 0),
+    0
+  );
+  const groupPaymentsByMonth = sortedPayments.length >= 8;
+  const paymentGroups = groupPaymentsByMonth
+    ? sortedPayments.reduce<Array<{ key: string; title: string; payments: Payment[] }>>((groups, payment) => {
+      const dueDate = getNextDueDate(payment);
+      const paymentDate = payment.date ? new Date(`${payment.date}T00:00:00`) : null;
+      const groupingDate = isPaymentPending(payment) && paymentDate && !Number.isNaN(paymentDate.getTime())
+        ? paymentDate
+        : payment.isFlexible
+        ? new Date()
+        : dueDate || (paymentDate && !Number.isNaN(paymentDate.getTime()) ? paymentDate : new Date());
+      const year = groupingDate.getFullYear();
+      const month = groupingDate.getMonth();
+      const key = `${year}-${month}`;
+      const locale = lang === 'ru' ? 'ru-RU' : 'en-US';
+      const titleDate = new Date(year, month, 1);
+      const titleOptions: Intl.DateTimeFormatOptions = { month: 'long' };
+      if (year !== new Date().getFullYear()) titleOptions.year = 'numeric';
+      const rawTitle = titleDate.toLocaleDateString(locale, titleOptions);
+      const title = rawTitle.charAt(0).toLocaleUpperCase(locale) + rawTitle.slice(1);
+      const lastGroup = groups[groups.length - 1];
+
+      if (lastGroup?.key === key) lastGroup.payments.push(payment);
+      else groups.push({ key, title, payments: [payment] });
+      return groups;
+    }, [])
+    : sortedPayments.length > 0
+      ? [{ key: 'all', title: '', payments: sortedPayments }]
+      : [];
+
+  const getPaymentDateText = (payment: Payment) => {
+    if (payment.isFlexible) return t('flexible_expense');
+    if (!payment.date) return '';
+
+    const paymentDate = new Date(`${payment.date}T00:00:00`);
+    if (Number.isNaN(paymentDate.getTime())) return '';
+    if (payment.recurrence === 'monthly') {
+      return t('payment_monthly_day').replace('{{day}}', paymentDate.getDate().toString());
+    }
+
+    const dateOptions: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'long' };
+    if (paymentDate.getFullYear() !== new Date().getFullYear()) dateOptions.year = 'numeric';
+    return paymentDate.toLocaleDateString(lang === 'ru' ? 'ru-RU' : 'en-US', dateOptions);
   };
+
+  const getPaymentScheduleText = (payment: Payment) => {
+    if (payment.isFlexible) return t('flexible_expense');
+    if (payment.recurrence === 'weekly') return t('rec_weekly');
+    if (payment.recurrence === 'yearly') {
+      const dateText = getPaymentDateText(payment);
+      return dateText ? `${t('rec_yearly')} · ${dateText}` : t('rec_yearly');
+    }
+    return getPaymentDateText(payment);
+  };
+
+  const getPaymentCategoryIcon = (paymentCategory: PaymentCategory) => {
+    switch (paymentCategory) {
+      case 'subscriptions': return <Play className="h-5 w-5 fill-current" />;
+      case 'housing': return <Home className="h-5 w-5" />;
+      case 'transport': return <Car className="h-5 w-5" />;
+      case 'internet': return <Wifi className="h-5 w-5" />;
+      case 'utilities': return <Zap className="h-5 w-5" />;
+      case 'loans': return <CreditCard className="h-5 w-5" />;
+      default: return <Landmark className="h-5 w-5" />;
+    }
+  };
+
+  const getPaymentCategoryStyle = (paymentCategory: PaymentCategory) => {
+    switch (paymentCategory) {
+      case 'subscriptions': return 'border-purple-500/25 bg-purple-500/10 text-purple-300';
+      case 'housing': return 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300';
+      case 'transport': return 'border-sky-500/25 bg-sky-500/10 text-sky-300';
+      case 'internet': return 'border-blue-500/25 bg-blue-500/10 text-blue-300';
+      case 'utilities': return 'border-amber-500/25 bg-amber-500/10 text-amber-300';
+      case 'loans': return 'border-rose-500/25 bg-rose-500/10 text-rose-300';
+      default: return 'border-neutral-500/25 bg-neutral-500/10 text-neutral-300';
+    }
+  };
+
+  const getPaymentCategoryLabel = (paymentCategory: PaymentCategory) =>
+    t(`payment_category_${paymentCategory}` as TxKey);
 
   return (
     <section className={`${tokens.components.card} p-4 sm:p-5 flex flex-col gap-4 shrink-0 shadow-sm`}>
-      <div className="flex items-center justify-between pb-2 border-b border-[#30363d]/50">
-        <div className="flex items-center gap-2.5">
-          <div className="p-2 bg-[#0d1117] rounded-xl text-emerald-400 border border-[#30363d]">
-            <CalendarDays className="w-4 h-4" />
-          </div>
-          <div>
-            <h2 className={tokens.typography.cardTitle}>{t('plan_title')}</h2>
-            <p className={tokens.typography.secondary}>{lang === 'ru' ? 'Регулярные обязательные платежи и подписки' : 'Regular recurring bills and subscriptions'}</p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <button 
+      <div className="flex flex-col gap-3 border-b border-[#30363d]/50 pb-3 sm:flex-row sm:items-center sm:justify-between">
+        <h2 className={tokens.typography.cardTitle}>{t('my_payments_title')}</h2>
+        <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+          <span className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-300">
+            {t('payment_active_count').replace('{{count}}', activePaymentCount.toString())}
+          </span>
+          <button
             onClick={() => editingId === 'new' ? cancel() : startAdding()}
             className={tokens.components.buttonPrimary}
           >
@@ -5788,6 +6208,7 @@ function PaymentManager({ payments, onAdd, onEdit, onRemove, onToggle, t, curren
             date={date} setDate={setDate}
             recurrence={recurrence} setRecurrence={setRecurrence}
             isFlexible={isFlexible} setIsFlexible={setIsFlexible}
+            category={category} setCategory={setCategory}
             accountId={accountId} setAccountId={setAccountId} accounts={accounts}
             cancel={cancel} handleSubmit={handleSubmit} 
             onRemove={() => { if (editingId !== 'new') onRemove(editingId); cancel(); }} 
@@ -5796,66 +6217,237 @@ function PaymentManager({ payments, onAdd, onEdit, onRemove, onToggle, t, curren
         )}
       </AnimatePresence>
 
-      <div className="text-xs text-neutral-400 bg-[#0d1117] p-3 rounded-xl border border-[#30363d]/60 leading-relaxed">
-        <p className="flex gap-2 items-start">
-          <strong className="text-neutral-200 whitespace-nowrap">{t('scenario')}</strong> 
-          {t('scenario_desc')}
-        </p>
+      <AnimatePresence>
+        {confirmingPayment && (
+          <Modal
+            title={t('payment_confirm_title').replace('{{name}}', confirmingPayment.name)}
+            onClose={closePaymentConfirmation}
+          >
+            <form onSubmit={handlePaymentConfirmation} className="flex flex-col gap-4">
+              <label className="flex flex-col gap-1.5 text-sm text-neutral-300">
+                {t('payment_confirm_amount')}
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={confirmationAmount}
+                  onChange={event => {
+                    setConfirmationAmount(event.target.value);
+                    setConfirmationError('');
+                  }}
+                  className="w-full rounded-lg border border-[#30363d] bg-[#0d1117] px-3 py-2 text-neutral-100 outline-none focus:border-emerald-500"
+                  required
+                />
+              </label>
+
+              <label className="flex flex-col gap-1.5 text-sm text-neutral-300">
+                {t('payment_confirm_date')}
+                <input
+                  type="date"
+                  value={confirmationDate}
+                  onChange={event => {
+                    setConfirmationDate(event.target.value);
+                    setConfirmationError('');
+                  }}
+                  className="w-full rounded-lg border border-[#30363d] bg-[#0d1117] px-3 py-2 text-neutral-100 outline-none focus:border-emerald-500"
+                  required
+                />
+              </label>
+
+              {accounts.some((account: Account) => account.id === confirmingPayment.accountId) ? (
+                <div className="flex flex-col gap-1.5 text-sm text-neutral-300">
+                  <span>{t('from_account')}</span>
+                  <span className="rounded-lg border border-[#30363d] bg-[#0d1117] px-3 py-2 text-neutral-100">
+                    {accounts.find((account: Account) => account.id === confirmingPayment.accountId)?.bankName
+                      || accounts.find((account: Account) => account.id === confirmingPayment.accountId)?.name}
+                  </span>
+                </div>
+              ) : (
+                <label className="flex flex-col gap-1.5 text-sm text-neutral-300">
+                  {t('from_account')}
+                  <select
+                    value={confirmationAccountId}
+                    onChange={event => {
+                      setConfirmationAccountId(event.target.value);
+                      setConfirmationError('');
+                    }}
+                    className="w-full rounded-lg border border-[#30363d] bg-[#0d1117] px-3 py-2 text-neutral-100 outline-none focus:border-emerald-500"
+                  >
+                    <option value="">{t('select_account')}</option>
+                    {accounts.map((account: Account) => (
+                      <option key={account.id} value={account.id}>
+                        {account.bankName ? `${account.bankName} · ` : ''}{account.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              {confirmationError && (
+                <p role="alert" className="text-sm text-rose-400">{confirmationError}</p>
+              )}
+
+              <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
+                <button
+                  type="button"
+                  onClick={deferPaymentConfirmation}
+                  className="rounded-lg border border-[#30363d] px-4 py-2 text-sm font-medium text-neutral-300 transition-colors hover:bg-white/5"
+                >
+                  {t('payment_not_paid')}
+                </button>
+                <button
+                  type="button"
+                  onClick={skipPaymentConfirmation}
+                  className="rounded-lg border border-neutral-600/70 px-4 py-2 text-sm font-medium text-neutral-300 transition-colors hover:border-neutral-500 hover:bg-white/5"
+                >
+                  {t('payment_skip_button')}
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-[#0d1117] transition-colors hover:bg-emerald-400"
+                >
+                  <Check className="h-4 w-4" />
+                  {t('payment_confirm_paid')}
+                </button>
+              </div>
+            </form>
+          </Modal>
+        )}
+      </AnimatePresence>
+
+      <div className="flex max-h-[460px] flex-col gap-3 overflow-y-auto compact-scrollbar pr-1">
+        {sortedPayments.length === 0 && (
+          <div className="text-neutral-400 italic text-xs text-center py-6">{t('no_plans')}</div>
+        )}
+
+        {paymentGroups.map(group => (
+          <div key={group.key} className="flex flex-col gap-3">
+            {groupPaymentsByMonth && (
+              <h3 className="px-3 py-2 text-xs font-semibold tracking-wide text-neutral-500">
+                {group.title}
+              </h3>
+            )}
+            <AnimatePresence mode="popLayout">
+              {group.payments.map(payment => {
+                const linkedAccount = accounts.find((account: Account) => account.id === payment.accountId);
+                const accountLabel = linkedAccount?.bankName || linkedAccount?.name || '';
+                const paymentCategory = PAYMENT_CATEGORIES.find(value => value === payment.category) || 'other';
+                const isPending = isPaymentPending(payment);
+
+                return (
+                  <motion.div
+                    layout
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: payment.isActive ? 1 : 0.5, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.95 }}
+                    key={payment.id}
+                    onClick={isPending ? () => beginPaymentConfirmation(payment) : undefined}
+                    className={`group flex items-center gap-2 rounded-xl border px-3 py-3 shadow-sm transition-colors ${
+                      isPending
+                        ? 'cursor-pointer border-amber-500/30 bg-amber-500/[0.06] hover:bg-amber-500/10'
+                        : 'border-[#30363d] bg-[#1c222b] hover:border-[#484f58]'
+                    }`}
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      {isPending ? (
+                        <div className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left">
+                          <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${getPaymentCategoryStyle(paymentCategory)}`}>
+                            {getPaymentCategoryIcon(paymentCategory)}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <h4 className="truncate text-sm font-semibold leading-tight text-neutral-100">
+                              {payment.name}
+                            </h4>
+                            <p className="mt-1 truncate text-xs text-neutral-500">
+                              {[getPaymentScheduleText(payment), accountLabel].filter(Boolean).join(' · ')}
+                            </p>
+                          </div>
+                          <div className="flex shrink-0 items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={event => {
+                                event.stopPropagation();
+                                beginPaymentConfirmation(payment);
+                              }}
+                              className="whitespace-nowrap text-[10px] font-medium leading-none text-amber-300 transition-colors hover:text-amber-200 sm:text-xs"
+                            >
+                              {t('payment_confirm_question')}
+                            </button>
+                            <div className="flex flex-col items-end gap-1">
+                              <span className="whitespace-nowrap font-mono text-sm font-bold tabular-nums text-neutral-100 sm:text-base">
+                                {formatMoney(payment.amount, currency, lang)}
+                              </span>
+                              <span className="text-xs text-neutral-500">
+                                {getPaymentCategoryLabel(paymentCategory)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-pressed={payment.isActive}
+                          onClick={event => {
+                            event.stopPropagation();
+                            onToggle(payment.id);
+                          }}
+                          className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left"
+                        >
+                          <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${getPaymentCategoryStyle(paymentCategory)}`}>
+                            {getPaymentCategoryIcon(paymentCategory)}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <h4 className={`truncate text-sm font-semibold leading-tight ${payment.isActive ? 'text-neutral-100' : 'text-neutral-400'}`}>
+                              {payment.name}
+                            </h4>
+                            <p className="mt-1 truncate text-xs text-neutral-500">
+                              {[getPaymentScheduleText(payment), accountLabel].filter(Boolean).join(' · ')}
+                            </p>
+                          </div>
+                          <div className="flex shrink-0 flex-col items-end gap-1">
+                            <span className={`font-mono text-sm font-bold tabular-nums sm:text-base ${payment.isActive ? 'text-neutral-100' : 'text-neutral-400 line-through'}`}>
+                              {formatMoney(payment.amount, currency, lang)}
+                            </span>
+                            <div className="flex flex-col items-end">
+                              <span className="text-xs text-neutral-500">
+                                {getPaymentCategoryLabel(paymentCategory)}
+                              </span>
+                              {!payment.isActive && (
+                                <span className="text-[10px] font-medium text-neutral-500">
+                                  {t('payment_skipped')}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+                      )}
+                      <div className="flex h-7 w-7 shrink-0 items-center justify-center">
+                        <button
+                          type="button"
+                          aria-label={`${t('payment_edit')}: ${payment.name}`}
+                          onClick={event => {
+                            event.stopPropagation();
+                            startEditing(payment);
+                          }}
+                          className="rounded-md border border-[#30363d] bg-[#0d1117] p-1.5 text-neutral-400 transition-colors hover:text-emerald-400 sm:opacity-0 sm:group-hover:opacity-100"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </motion.div>
+                );
+              })}
+            </AnimatePresence>
+          </div>
+        ))}
       </div>
 
-      <div className="flex flex-col gap-0 overflow-y-auto compact-scrollbar pr-1 max-h-[460px]">
-        <AnimatePresence mode="popLayout">
-          {payments.length === 0 && (
-            <div className="text-neutral-400 italic text-xs text-center py-6">{t('no_plans')}</div>
-          )}
-          
-          {payments.map((payment: Payment) => {
-            const isSoon = payment.date ? new Date(payment.date).getTime() <= new Date().getTime() + 7 * 24 * 60 * 60 * 1000 : false;
-            return (
-               <motion.div 
-                layout
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.95 }}
-                key={payment.id} 
-                className={`flex items-center justify-between py-2.5 px-3 border-b border-[#30363d]/50 transition-all cursor-pointer group rounded-lg
-                    ${payment.isActive ? 'hover:bg-[#30363d]/20' : 'opacity-50 hover:bg-[#30363d]/10'}
-                `}
-                onClick={() => startEditing(payment)}
-              >
-                <div className="flex items-center gap-3">
-                  <button onClick={(e) => { e.stopPropagation(); onToggle(payment.id); }} className="text-neutral-400 hover:text-emerald-400 transition-colors">
-                    {payment.isActive ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <Circle className="w-4 h-4" />}
-                  </button>
-                  <div>
-                    <h4 className={`font-medium text-sm flex items-center gap-1.5 leading-tight ${payment.isActive ? 'text-neutral-200' : 'text-neutral-500 line-through'}`}>
-                      {payment.name}
-                      {displayRecurrenceIcon(payment.recurrence)}
-                    </h4>
-                    <div className="flex items-center gap-2 mt-1">
-                      <span className={`text-xs px-2 py-0.5 rounded-md font-medium ${isSoon && payment.isActive && (!payment.recurrence || payment.recurrence === 'none') ? 'bg-rose-500/10 text-rose-400 border border-rose-500/20' : 'bg-[#0d1117] border border-[#30363d] text-neutral-400'}`}>
-                        {payment.isFlexible ? t('flexible_expense') : new Date(payment.date!).toLocaleDateString(lang === 'ru' ? 'ru-RU' : 'en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
-                      </span>
-                      {displayRecurrenceText(payment.recurrence)}
-                    </div>
-                  </div>
-                </div>
-                
-                <div className="flex items-center gap-3">
-                  <span className={`font-semibold text-sm sm:text-base font-mono tabular-nums ${payment.isActive ? 'text-neutral-200' : 'text-neutral-500 line-through'}`}>
-                    {formatMoney(payment.amount, currency, lang)}
-                  </span>
-                  <button 
-                    onClick={(e) => { e.stopPropagation(); startEditing(payment); }} 
-                    className="text-neutral-400 hover:text-emerald-400 opacity-0 group-hover:opacity-100 transition-all bg-[#0d1117] border border-[#30363d] rounded-md p-1.5"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </motion.div>
-            )
-          })}
-        </AnimatePresence>
+      <div className="sticky bottom-0 mt-1 flex items-center justify-between border-t border-[#30363d]/60 bg-[#161b22] pr-[52px] pt-4">
+        <span className="text-sm font-semibold text-neutral-300">{t('payment_total')}</span>
+        <span className="font-mono text-lg font-bold tabular-nums text-neutral-100">
+          {formatMoney(activePaymentsTotal, currency, lang)}
+        </span>
       </div>
     </section>
   );

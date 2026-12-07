@@ -120,7 +120,7 @@ export function FinancialTrends({
 
   // 1. Process Monthly Aggregations
   const { monthlyData, topCategoryNames } = useMemo(() => {
-    const txs = transactions || [];
+    const txs = (transactions || []).filter(tx => !tx.isTransfer);
     
     // Group transactions by YYYY-MM
     const map: Record<string, {
@@ -296,7 +296,10 @@ export function FinancialTrends({
   const dailyBurnData = useMemo(() => {
     const txs = (transactions || []).filter(tx => {
       const d = new Date(tx.date).getTime();
-      return tx.type === 'expense' && d >= periodStartDate.getTime() && d <= periodEndDate.getTime();
+      return !tx.isTransfer
+        && tx.type === 'expense'
+        && d >= periodStartDate.getTime()
+        && d <= periodEndDate.getTime();
     });
 
     const isMonth = isSingleMonthPeriod;
