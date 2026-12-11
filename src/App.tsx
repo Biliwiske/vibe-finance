@@ -2530,6 +2530,10 @@ function AnalyticsManager({
     return tx.type === 'expense' && !tx.isTransfer && transactionDate >= currentMonthStart && transactionDate <= now;
   });
   const currentMonthExpenses = currentMonthExpenseTransactions.reduce((sum: number, tx: any) => sum + tx.amount, 0);
+  const currentMonthIncome = (transactions || []).filter((tx: any) => {
+    const transactionDate = new Date(tx.date);
+    return tx.type === 'income' && !tx.isTransfer && transactionDate >= currentMonthStart && transactionDate <= now;
+  }).reduce((sum: number, tx: any) => sum + tx.amount, 0);
   const currentMonthWeekdaySpending = Array.from({ length: 5 }, () => Array<number>(7).fill(0));
   const firstWeekdayOffset = (currentMonthStart.getDay() + 6) % 7;
   currentMonthExpenseTransactions.forEach((tx: any) => {
@@ -2612,24 +2616,8 @@ function AnalyticsManager({
 
   const totalMonthlyPlannedObligations = paymentData.reduce((sum: number, p: any) => sum + p.value, 0);
 
-  // Goal data
-  const goalData: any[] = (goals || []).map((g: any) => ({
-    name: g.name,
-    value: g.monthlyContribution || 0,
-    target: g.targetAmount || 0,
-    saved: g.savedAmount || 0,
-    createdAt: g.createdAt,
-    startingSavedAmount: g.startingSavedAmount
-  }));
-
-  const totalGoalContributions = goalData.reduce((sum: number, g: any) => sum + g.value, 0);
-
-  // Planned Baseline Monthly Figures
-  const totalMonthlySalaryIncome = salary + totalMonthlyInterest;
-  const plannedMonthlyFreeCash = Math.max(0, totalMonthlySalaryIncome - totalMonthlyPlannedObligations - totalGoalContributions);
-
-  // Dynamic Free Cash & Safe Spend for Current Month
-  const currentMonthSafeRemaining = Math.max(0, plannedMonthlyFreeCash - currentMonthExpenses);
+  // Free cash for the current month: actual income minus active monthly obligations and actual expenses.
+  const currentMonthFreeRemaining = currentMonthIncome - totalMonthlyPlannedObligations - currentMonthExpenses;
 
   // Capital & Real Asset Distribution (strictly real money accounts, excluding credit cards and loans)
   const accountBalances = accounts
@@ -2652,35 +2640,10 @@ function AnalyticsManager({
   const totalDebts = accounts.filter((a: any) => a.type === 'debt').reduce((s: number, a: any) => s + Math.abs(a.balance), 0);
   // Capital strictly counts real money available right now: no credit limits, cards or debts added or subtracted
   const netWorth = ownAssets;
-  const freeCashPercentage = netWorth > 0
-    ? Math.round((currentMonthSafeRemaining / netWorth) * 100)
-    : 0;
-  const monthlyFreeCashOverrun = Math.max(0, currentMonthExpenses - plannedMonthlyFreeCash);
-  const monthlyFreeCashOverrunPercentage = plannedMonthlyFreeCash > 0
-    ? monthlyFreeCashOverrun / plannedMonthlyFreeCash * 100
-    : null;
-  const isMonthlyFreeCashOverrun = plannedMonthlyFreeCash > 0 && currentMonthExpenses > plannedMonthlyFreeCash;
-  const freeCashMetricValue = currentMonthSafeRemaining > 0
-    ? `${freeCashPercentage}%`
-    : plannedMonthlyFreeCash <= 0
-      ? '—'
-      : isMonthlyFreeCashOverrun
-      ? `+${Math.max(0.01, Math.round((monthlyFreeCashOverrunPercentage || 0) * 100) / 100).toLocaleString(lang === 'ru' ? 'ru-RU' : 'en-US', { maximumFractionDigits: 2 })}%`
-        : '100%';
-  const freeCashMetricLabel = currentMonthSafeRemaining > 0
-    ? (lang === 'ru' ? 'Свободно от капитала' : 'Available relative to capital')
-    : plannedMonthlyFreeCash <= 0
-      ? (lang === 'ru' ? 'Нет планового свободного остатка' : 'No planned monthly free cash')
-      : isMonthlyFreeCashOverrun
-        ? (lang === 'ru' ? 'Превышение месячного свободного остатка' : 'Monthly free cash exceeded')
-        : (lang === 'ru' ? 'Месячный свободный остаток исчерпан' : 'Monthly free cash used');
-  const freeCashMetricDetail = currentMonthSafeRemaining > 0
-    ? formatMoney(currentMonthSafeRemaining, currency, lang)
-    : isMonthlyFreeCashOverrun
-      ? `${lang === 'ru' ? 'Перерасход:' : 'Overrun:'} ${formatMoney(monthlyFreeCashOverrun, currency, lang)}`
-      : plannedMonthlyFreeCash <= 0 && currentMonthExpenses > 0
-        ? `${lang === 'ru' ? 'Потрачено:' : 'Spent:'} ${formatMoney(currentMonthExpenses, currency, lang)}`
-        : formatMoney(0, currency, lang);
+  const freeCashMetricValue = currentMonthFreeRemaining > 0
+    ? `+${formatMoney(currentMonthFreeRemaining, currency, lang)}`
+    : formatMoney(currentMonthFreeRemaining, currency, lang);
+  const freeCashMetricLabel = lang === 'ru' ? 'Свободно в этом месяце' : 'Free this month';
 
   const effectiveGrossAssets = totalAssets;
   const effectiveTotalDebtsAndCredit = totalCreditDebt + totalDebts;
@@ -2846,15 +2809,12 @@ function AnalyticsManager({
           </div>
           <div className="flex flex-col">
             <div className={`${tokens.typography.kpiPrimary} leading-tight whitespace-nowrap ${
-              isMonthlyFreeCashOverrun ? 'text-red-400' : currentMonthSafeRemaining > 0 ? 'text-emerald-400' : 'text-neutral-200'
+              currentMonthFreeRemaining >= 0 ? '!text-emerald-400' : '!text-red-400'
             }`}>
               {freeCashMetricValue}
             </div>
             <span className={`${tokens.typography.secondary} mt-1.5 leading-snug`}>
               {freeCashMetricLabel}
-            </span>
-            <span className="text-xs text-neutral-500 mt-1">
-              {freeCashMetricDetail}
             </span>
           </div>
         </div>
@@ -3127,7 +3087,7 @@ function AnalyticsManager({
         </div>
 
         <div className="flex flex-col gap-3.5">
-          {savingsRate !== null && <div className="flex flex-col p-4 bg-[#161b22] border border-[#30363d] rounded-2xl relative overflow-hidden group hover:border-blue-500/40 transition-all justify-between sm:max-w-xl">
+          {savingsRate !== null && <div className="flex w-full flex-col p-4 bg-[#161b22] border border-[#30363d] rounded-2xl relative overflow-hidden group hover:border-blue-500/40 transition-all justify-between">
             <div>
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-neutral-400">{t('savings_rate')}</span>
@@ -3288,80 +3248,6 @@ function AnalyticsManager({
         </div>
       </div>
       )}
-
-      {/* 4. Goals Progress Summary */}
-      {goalData.length > 0 && <div className="grid grid-cols-1 gap-4 sm:gap-6">
-        {/* Goals Progress Summary */}
-        <section className={`${tokens.components.card} p-5 flex flex-col justify-between`}>
-          <div className="flex items-center justify-between mb-3">
-            <div>
-              <h3 className={tokens.typography.cardTitle}>{t('goals_progress_summary')}</h3>
-              <p className={tokens.typography.secondary}>{`${goalData.length} ${lang === 'ru' ? 'активных целей' : 'active goals'}`}</p>
-            </div>
-            <button 
-              onClick={() => setActiveTab?.('purchases')}
-              className="text-xs text-emerald-400 hover:text-emerald-300 transition-colors font-medium flex items-center gap-1"
-            >
-              <span>{lang === 'ru' ? 'Все цели' : 'All goals'}</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-            <div className="flex flex-col gap-3.5 mt-1">
-              {goalData.slice(0, 4).map((g, idx) => {
-                const pct = g.target > 0 ? Math.min(100, Math.round((g.saved / g.target) * 100)) : 0;
-                const goalCreatedAt = Date.parse(g.createdAt);
-                const elapsedMonths = Number.isFinite(goalCreatedAt)
-                  ? Math.max(0, (now.getTime() - goalCreatedAt) / (30.436875 * 24 * 60 * 60 * 1000))
-                  : 0;
-                const savedSinceStart = g.saved - (g.startingSavedAmount ?? g.saved);
-                const monthlySavingPace = elapsedMonths > 0 ? savedSinceStart / elapsedMonths : 0;
-                let forecastText: string;
-
-                if (g.target > 0 && g.saved >= g.target) {
-                  forecastText = lang === 'ru' ? 'Цель достигнута' : 'Goal reached';
-                } else if (savedSinceStart === 0) {
-                  forecastText = lang === 'ru' ? 'Нет накоплений по этой цели' : 'No savings toward this goal';
-                } else if (monthlySavingPace <= 0 || g.target <= 0) {
-                  forecastText = lang === 'ru' ? 'Темп накоплений недостаточен' : 'Savings pace is insufficient';
-                } else {
-                  const monthsToTarget = Math.max(0, (g.target - g.saved) / monthlySavingPace);
-                  const targetDate = new Date(now.getTime() + monthsToTarget * 30.436875 * 24 * 60 * 60 * 1000);
-                  const formattedDate = targetDate.toLocaleDateString(lang === 'ru' ? 'ru-RU' : 'en-US', {
-                    day: 'numeric',
-                    month: 'short',
-                    year: 'numeric'
-                  });
-                  forecastText = lang === 'ru'
-                    ? `При текущем темпе: ~${formatMonthDuration(monthsToTarget, lang)} (${formattedDate})`
-                    : `At current pace: ~${formatMonthDuration(monthsToTarget, lang)} (${formattedDate})`;
-                }
-
-                return (
-                  <div key={idx} className="flex flex-col gap-1.5">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="min-w-0 flex-1 truncate text-sm font-semibold text-neutral-100">{g.name}</span>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <span className="text-emerald-400 font-semibold font-mono">{formatMoney(g.saved, currency, lang)}</span>
-                        <span className="text-neutral-400 font-mono">/ {formatMoney(g.target, currency, lang)}</span>
-                        <span className="text-sm text-neutral-300 font-semibold ml-1 font-mono">{pct}%</span>
-                      </div>
-                    </div>
-                    <div className="w-full bg-[#0d1117] h-3 rounded-full overflow-hidden">
-                      <div 
-                        className="bg-emerald-500 h-full rounded-full transition-all"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                    <p className="text-[11px] text-neutral-500 leading-relaxed">
-                      {forecastText}
-                    </p>
-                  </div>
-                );
-              })}
-            </div>
-        </section>
-      </div>}
 
       {/* 6. Comprehensive Financial Trends Suite */}
       <FinancialTrends 
