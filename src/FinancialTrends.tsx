@@ -218,13 +218,9 @@ export function FinancialTrends({
       sortedKeys = Object.keys(map).sort();
     }
 
-    // Determine top 5 expense categories for the selected period.
-    const periodTransactions = txs.filter((tx) => {
-      const txTime = new Date(tx.date).getTime();
-      return txTime >= periodStartDate.getTime() && txTime <= periodEndDate.getTime();
-    });
+    // Determine top 5 expense categories overall
     const overallCategoryMap: Record<string, number> = {};
-    periodTransactions.filter(tx => tx.type === 'expense').forEach(tx => {
+    txs.filter(tx => tx.type === 'expense').forEach(tx => {
       const cat = categories.find(c => c.id === tx.categoryId);
       const catName = cat ? (t(cat.name) || cat.name) : (lang === 'ru' ? 'Прочее' : 'Other');
       overallCategoryMap[catName] = (overallCategoryMap[catName] || 0) + tx.amount;
@@ -233,9 +229,6 @@ export function FinancialTrends({
     const topCats = Object.keys(overallCategoryMap)
       .sort((a, b) => overallCategoryMap[b] - overallCategoryMap[a])
       .slice(0, 5);
-    const otherCategoryName = lang === 'ru' ? 'Прочее' : 'Other';
-    const hasOtherCategory = Object.keys(overallCategoryMap).some(catName => !topCats.includes(catName));
-    const visibleCategoryNames = hasOtherCategory ? [...topCats, otherCategoryName] : topCats;
 
     const slicedKeys = sortedKeys;
 
@@ -263,16 +256,10 @@ export function FinancialTrends({
         savingsRate: Math.max(-100, Math.min(100, savingsRate)),
       };
 
-      // Assign top categories and aggregate the remaining categories into "Other".
+      // Assign top categories
       topCats.forEach(cat => {
         res[cat] = item.categoryExpenses[cat] || 0;
       });
-      if (hasOtherCategory) {
-        res[otherCategoryName] = Object.keys(item.categoryExpenses).reduce(
-          (sum, catName) => sum + (topCats.includes(catName) ? 0 : item.categoryExpenses[catName]),
-          0
-        );
-      }
 
       return res;
     });
@@ -293,7 +280,7 @@ export function FinancialTrends({
     });
     const finalMonthlyData = withNetWorthReversed.reverse();
 
-    return { monthlyData: finalMonthlyData, topCategoryNames: visibleCategoryNames };
+    return { monthlyData: finalMonthlyData, topCategoryNames: topCats };
   }, [transactions, categories, periodType, periodStartDate, periodEndDate, now, lang, t, netWorth]);
 
   const cashflowMaxValue = monthlyData.reduce(
@@ -725,7 +712,7 @@ export function FinancialTrends({
                     key={cat} 
                     dataKey={cat} 
                     name={cat} 
-                    fill={cat === (lang === 'ru' ? 'Прочее' : 'Other') ? '#94a3b8' : categoryPalette[idx % categoryPalette.length]}
+                    fill={categoryPalette[idx % categoryPalette.length]} 
                     stackId="catStack"
                     radius={idx === topCategoryNames.length - 1 ? [4, 4, 0, 0] : [0, 0, 0, 0]}
                     maxBarSize={32} 
