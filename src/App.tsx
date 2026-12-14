@@ -4,7 +4,7 @@ import { useSettingsStore } from './hooks/useSettingsStore';
 import { useTranslation, TxKey } from './i18n';
 import { motion, AnimatePresence } from 'motion/react';
 import { Plus, Building2, Tag, ArrowUpCircle, ArrowDownCircle, Search, Trash2, Wallet, CalendarDays, TrendingUp, CheckCircle2, Circle, Calculator, PiggyBank, Pencil, Landmark, Banknote, Bitcoin, CreditCard, Briefcase, Percent, Handshake, Repeat, Target, Bell, Download, Upload, ShoppingBag, LayoutDashboard, X, ShieldCheck, Zap, ArrowUpRight, ArrowDownRight, Compass, SlidersHorizontal, Filter, ChevronDown, ChevronLeft, ChevronRight, Calendar, BarChart3, PieChart as PieChartIcon, Check, RefreshCw, ArrowUpDown, ArrowDownWideNarrow, ArrowUpNarrowWide, ArrowRight, Layers, Sparkles, Clock, LogOut, GripVertical, Info, Car, Home, Play, Wifi } from 'lucide-react';
-import { Account, Category, Payment, PaymentCategory, PAYMENT_CATEGORIES, Goal, AccountType, CurrencyCode, Recurrence, UserSettings } from './types';
+import { Account, Category, Payment, PaymentCategory, PAYMENT_CATEGORIES, Goal, AccountType, CurrencyCode, Recurrence, Transaction, UserSettings } from './types';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend, BarChart, Bar, XAxis, YAxis, CartesianGrid, AreaChart, Area } from 'recharts';
 import { NewTransactionForm as TransactionForm, CategoryForm, BankSelectorModal, FULL_BANKS, IconMap, CATEGORY_COLORS, getCategoryMeta } from './TransactionForms';
 import { ExportModal } from './ExportModal';
@@ -259,7 +259,9 @@ function SearchableFilter({
 
 function TransactionManager({ transactions, categories, accounts, onAdd, onEdit, onRemove, onAddCategory, onAddPayment, onOpenReset, t, currency, lang }: any) {
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [isAddingCategory, setIsAddingCategory] = useState(false);
+  const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
+  const [newTransactionType, setNewTransactionType] = useState<'income' | 'expense' | 'transfer'>('expense');
+  const [editorInstance, setEditorInstance] = useState(0);
   
   // Filtering & Search states
   const [searchQuery, setSearchQuery] = useState('');
@@ -276,162 +278,20 @@ function TransactionManager({ transactions, categories, accounts, onAdd, onEdit,
   // Sorting state: 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc' | 'category_asc'
   const [sortBy, setSortBy] = useState<'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc' | 'category_asc'>('date_desc');
 
-  // Transaction form state
-  const [amount, setAmount] = useState('');
-  const [type, setType] = useState<'income' | 'expense' | 'transfer'>('expense');
-  const [categoryId, setCategoryId] = useState('');
-  const [accountId, setAccountId] = useState('');
-  const [transferToAccountId, setTransferToAccountId] = useState('');
-  const [formError, setFormError] = useState('');
-  const [date, setDate] = useState(() => new Date().toISOString().split('T')[0]);
-  const [note, setNote] = useState('');
-  const [isRecurring, setIsRecurring] = useState(false);
-  const [recurrence, setRecurrence] = useState<Recurrence>('monthly');
-  const [skipBalanceUpdate, setSkipBalanceUpdate] = useState(false);
-
-  // Category form state
-  const [catName, setCatName] = useState('');
-  const [catIcon, setCatIcon] = useState('ShoppingBag');
-  const [catType, setCatType] = useState<'income' | 'expense'>('expense');
-  const [catParentId, setCatParentId] = useState('');
-  const [catColor, setCatColor] = useState('orange');
-
   const startAdding = (initialType?: 'income' | 'expense' | 'transfer') => {
     if (accounts.length === 0) {
       alert(lang === 'ru' ? 'Сначала добавьте хотя бы один счет' : 'Please add an account first');
       return;
     }
     const defaultType = initialType || (typeFilter === 'income' ? 'income' : 'expense');
+    setEditingTransaction(null);
+    setNewTransactionType(defaultType);
+    setEditorInstance(instance => instance + 1);
     setEditingId('new');
-    setAmount('');
-    setType(defaultType);
-    const availableCats = categories.filter((c: any) => c.type === defaultType);
-    setCategoryId(availableCats[0]?.id || '');
-    setAccountId(accounts[0].id);
-    setTransferToAccountId(accounts.find((account: Account) => account.id !== accounts[0].id)?.id || '');
-    setFormError('');
-    setDate(new Date().toISOString().split('T')[0]);
-    setNote('');
-    setIsRecurring(false);
-    setRecurrence('monthly');
-    setSkipBalanceUpdate(false);
   };
 
   const cancel = () => {
     setEditingId(null);
-  };
-
-  const handleSubmit = (e: any) => {
-    e.preventDefault();
-    if (!amount || !date) {
-      if (type === 'transfer') setFormError(t('transfer_amount_error'));
-      return;
-    }
-    
-    const numericAmount = parseFloat(amount);
-    if (isNaN(numericAmount) || numericAmount <= 0) {
-      if (type === 'transfer') setFormError(t('transfer_amount_error'));
-      return;
-    }
-
-    if (type === 'transfer') {
-      if (!accountId || !transferToAccountId) {
-        setFormError(t('transfer_accounts_error'));
-        return;
-      }
-      if (accountId === transferToAccountId) {
-        setFormError(t('transfer_same_account_error'));
-        return;
-      }
-
-      const sourceCategory = categories.find((category: Category) => category.id === 'exp_transfer');
-      const destinationCategory = categories.find((category: Category) => category.id === 'inc_transfer');
-      if (!sourceCategory || !destinationCategory) {
-        setFormError(t('transfer_category_error'));
-        return;
-      }
-
-      const transfer = {
-        amount: numericAmount,
-        date,
-        note,
-        isRecurring: false,
-        recurrence: 'none' as const,
-        skipBalanceUpdate: false,
-        isTransfer: true,
-      };
-      onAdd({
-        ...transfer,
-        type: 'expense',
-        categoryId: sourceCategory.id,
-        accountId,
-      });
-      onAdd({
-        ...transfer,
-        type: 'income',
-        categoryId: destinationCategory.id,
-        accountId: transferToAccountId,
-      });
-      setEditingId(null);
-      return;
-    }
-
-    if (!categoryId || !accountId) return;
-    const data: any = {
-      amount: numericAmount,
-      type,
-      categoryId,
-      accountId,
-      date,
-      note,
-      isRecurring,
-      recurrence: isRecurring ? recurrence : 'none',
-      skipBalanceUpdate: !!skipBalanceUpdate
-    };
-
-    if (editingId === 'new') {
-      onAdd(data);
-      // If user enabled recurring expense, also automatically add to planned regular payments
-      if (isRecurring && recurrence && recurrence !== 'none' && onAddPayment) {
-        const selectedCat = categories.find((c: any) => c.id === categoryId);
-        const catTitle = selectedCat ? t(selectedCat.name) : '';
-        const paymentName = catTitle ? (note ? `${catTitle} (${note})` : catTitle) : (note || (lang === 'ru' ? 'Регулярный расход' : 'Recurring expense'));
-        onAddPayment({
-          name: paymentName,
-          amount: numericAmount,
-          date: date,
-          recurrence: recurrence,
-          isActive: true,
-          accountId: accountId,
-          isFlexible: false
-        });
-      }
-    } else if (editingId) {
-      if (onEdit) {
-        onEdit(editingId, data);
-      } else {
-        onRemove(editingId);
-        onAdd(data);
-      }
-    }
-    setEditingId(null);
-  };
-
-  const handleAddCategorySubmit = (e: any) => {
-    e.preventDefault();
-    if (!catName.trim() || !catIcon) return;
-    const newCat = {
-      name: catName.trim(),
-      icon: catIcon,
-      type: catType,
-      color: catColor || 'neutral',
-      parentId: catParentId || undefined,
-      isParent: !catParentId && catType === 'expense'
-    };
-    onAddCategory(newCat);
-    setIsAddingCategory(false);
-    setCatName('');
-    setCatParentId('');
   };
 
   // Date filtering helpers
@@ -1053,50 +913,23 @@ function TransactionManager({ transactions, categories, accounts, onAdd, onEdit,
 
       {/* Transaction Modal/Form */}
       <AnimatePresence>
-        {editingId !== null && !isAddingCategory && (
-          <TransactionForm 
-            key="form"
+        {editingId !== null && (
+          <TransactionEntryEditor
+            key={`${editingId}-${editorInstance}`}
             isNew={editingId === 'new'}
-            amount={amount} setAmount={setAmount}
-            type={type} setType={setType}
-            categoryId={categoryId} setCategoryId={setCategoryId}
-            accountId={accountId} setAccountId={setAccountId}
-            transferToAccountId={transferToAccountId} setTransferToAccountId={setTransferToAccountId}
-            date={date} setDate={setDate}
-            note={note} setNote={setNote}
-            formError={formError} setFormError={setFormError}
-            isRecurring={isRecurring} setIsRecurring={setIsRecurring}
-            recurrence={recurrence} setRecurrence={setRecurrence}
-            skipBalanceUpdate={skipBalanceUpdate} setSkipBalanceUpdate={setSkipBalanceUpdate}
+            transaction={editingTransaction}
+            initialType={newTransactionType}
             categories={categories}
             accounts={accounts}
             transactions={transactions}
-            cancel={cancel} 
-            handleSubmit={handleSubmit} 
-            onRemove={() => { if (editingId !== 'new') onRemove(editingId); cancel(); }} 
+            onAdd={onAdd}
+            onEdit={onEdit}
+            onRemove={onRemove}
+            onAddCategory={onAddCategory}
+            onAddPayment={onAddPayment}
+            cancel={cancel}
             t={t}
             currency={currency}
-            lang={lang}
-            onAddCategory={(presetParentId?: string | null) => {
-              setCatType(type === 'income' ? 'income' : 'expense');
-              setCatParentId(presetParentId || '');
-              setIsAddingCategory(true);
-            }}
-          />
-        )}
-        {isAddingCategory && (
-          <CategoryForm 
-            key="catForm"
-            type={catType}
-            setType={setCatType}
-            name={catName} setName={setCatName}
-            icon={catIcon} setIcon={setCatIcon}
-            parentId={catParentId} setParentId={setCatParentId}
-            color={catColor} setColor={setCatColor}
-            categories={categories}
-            cancel={() => { setIsAddingCategory(false); setCatParentId(''); }}
-            handleSubmit={handleAddCategorySubmit}
-            t={t}
             lang={lang}
           />
         )}
@@ -1228,16 +1061,9 @@ function TransactionManager({ transactions, categories, accounts, onAdd, onEdit,
                     <div 
                       key={tx.id} 
                       onClick={() => {
+                        setEditingTransaction(tx);
+                        setEditorInstance(instance => instance + 1);
                         setEditingId(tx.id);
-                        setAmount(tx.amount.toString());
-                        setType(tx.type);
-                        setCategoryId(tx.categoryId);
-                        setAccountId(tx.accountId);
-                        setDate(tx.date);
-                        setNote(tx.note || '');
-                        setIsRecurring(!!tx.isRecurring || (!!tx.recurrence && tx.recurrence !== 'none'));
-                        setRecurrence(tx.recurrence || 'monthly');
-                        setSkipBalanceUpdate(!!tx.skipBalanceUpdate);
                       }}
                       className="group flex items-center justify-between py-1.5 px-2 rounded-lg hover:bg-[#30363d]/25 cursor-pointer transition-colors"
                     >
@@ -1297,6 +1123,188 @@ function TransactionManager({ transactions, categories, accounts, onAdd, onEdit,
         )}
       </div>
     </section>
+  );
+}
+
+function TransactionEntryEditor({ isNew, transaction, initialType, categories, accounts, transactions, onAdd, onEdit, onRemove, onAddCategory, onAddPayment, cancel, t, currency, lang }: any) {
+  const [amount, setAmount] = useState(transaction?.amount.toString() || '');
+  const [type, setType] = useState<'income' | 'expense' | 'transfer'>(transaction?.type || initialType);
+  const [categoryId, setCategoryId] = useState(transaction?.categoryId || categories.find((category: Category) => category.type === initialType)?.id || '');
+  const [accountId, setAccountId] = useState(transaction?.accountId || accounts[0]?.id || '');
+  const [transferToAccountId, setTransferToAccountId] = useState(accounts.find((account: Account) => account.id !== (transaction?.accountId || accounts[0]?.id))?.id || '');
+  const [formError, setFormError] = useState('');
+  const [date, setDate] = useState(transaction?.date || new Date().toISOString().split('T')[0]);
+  const [note, setNote] = useState(transaction?.note || '');
+  const [isRecurring, setIsRecurring] = useState(!!transaction?.isRecurring || (!!transaction?.recurrence && transaction.recurrence !== 'none'));
+  const [recurrence, setRecurrence] = useState<Recurrence>(transaction?.recurrence || 'monthly');
+  const [skipBalanceUpdate, setSkipBalanceUpdate] = useState(!!transaction?.skipBalanceUpdate);
+
+  const [isAddingCategory, setIsAddingCategory] = useState(false);
+  const [catName, setCatName] = useState('');
+  const [catIcon, setCatIcon] = useState('ShoppingBag');
+  const [catType, setCatType] = useState<'income' | 'expense'>(type === 'income' ? 'income' : 'expense');
+  const [catParentId, setCatParentId] = useState('');
+  const [catColor, setCatColor] = useState('orange');
+
+  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!amount || !date) {
+      if (type === 'transfer') setFormError(t('transfer_amount_error'));
+      return;
+    }
+
+    const numericAmount = parseFloat(amount);
+    if (isNaN(numericAmount) || numericAmount <= 0) {
+      if (type === 'transfer') setFormError(t('transfer_amount_error'));
+      return;
+    }
+
+    if (type === 'transfer') {
+      if (!accountId || !transferToAccountId) {
+        setFormError(t('transfer_accounts_error'));
+        return;
+      }
+      if (accountId === transferToAccountId) {
+        setFormError(t('transfer_same_account_error'));
+        return;
+      }
+
+      const sourceCategory = categories.find((category: Category) => category.id === 'exp_transfer');
+      const destinationCategory = categories.find((category: Category) => category.id === 'inc_transfer');
+      if (!sourceCategory || !destinationCategory) {
+        setFormError(t('transfer_category_error'));
+        return;
+      }
+
+      const transfer = {
+        amount: numericAmount,
+        date,
+        note,
+        isRecurring: false,
+        recurrence: 'none' as const,
+        skipBalanceUpdate: false,
+        isTransfer: true,
+      };
+      onAdd({
+        ...transfer,
+        type: 'expense',
+        categoryId: sourceCategory.id,
+        accountId,
+      });
+      onAdd({
+        ...transfer,
+        type: 'income',
+        categoryId: destinationCategory.id,
+        accountId: transferToAccountId,
+      });
+      cancel();
+      return;
+    }
+
+    if (!categoryId || !accountId) return;
+    const data = {
+      amount: numericAmount,
+      type,
+      categoryId,
+      accountId,
+      date,
+      note,
+      isRecurring,
+      recurrence: isRecurring ? recurrence : 'none',
+      skipBalanceUpdate: !!skipBalanceUpdate
+    };
+
+    if (isNew) {
+      onAdd(data);
+      if (isRecurring && recurrence && recurrence !== 'none' && onAddPayment) {
+        const selectedCat = categories.find((category: Category) => category.id === categoryId);
+        const catTitle = selectedCat ? t(selectedCat.name) : '';
+        const paymentName = catTitle ? (note ? `${catTitle} (${note})` : catTitle) : (note || (lang === 'ru' ? 'Регулярный расход' : 'Recurring expense'));
+        onAddPayment({
+          name: paymentName,
+          amount: numericAmount,
+          date,
+          recurrence,
+          isActive: true,
+          accountId,
+          isFlexible: false
+        });
+      }
+    } else if (transaction) {
+      if (onEdit) {
+        onEdit(transaction.id, data);
+      } else {
+        onRemove(transaction.id);
+        onAdd(data);
+      }
+    }
+    cancel();
+  };
+
+  const handleAddCategorySubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!catName.trim() || !catIcon) return;
+    onAddCategory({
+      name: catName.trim(),
+      icon: catIcon,
+      type: catType,
+      color: catColor || 'neutral',
+      parentId: catParentId || undefined,
+      isParent: !catParentId && catType === 'expense'
+    });
+    setIsAddingCategory(false);
+    setCatName('');
+    setCatParentId('');
+  };
+
+  return (
+    <AnimatePresence>
+      {!isAddingCategory && (
+        <TransactionForm
+          isNew={isNew}
+          amount={amount} setAmount={setAmount}
+          type={type} setType={setType}
+          categoryId={categoryId} setCategoryId={setCategoryId}
+          accountId={accountId} setAccountId={setAccountId}
+          transferToAccountId={transferToAccountId} setTransferToAccountId={setTransferToAccountId}
+          date={date} setDate={setDate}
+          note={note} setNote={setNote}
+          formError={formError} setFormError={setFormError}
+          isRecurring={isRecurring} setIsRecurring={setIsRecurring}
+          recurrence={recurrence} setRecurrence={setRecurrence}
+          skipBalanceUpdate={skipBalanceUpdate} setSkipBalanceUpdate={setSkipBalanceUpdate}
+          categories={categories}
+          accounts={accounts}
+          transactions={transactions}
+          cancel={cancel}
+          handleSubmit={handleSubmit}
+          onRemove={() => { if (!isNew && transaction) onRemove(transaction.id); cancel(); }}
+          t={t}
+          currency={currency}
+          lang={lang}
+          onAddCategory={(presetParentId?: string | null) => {
+            setCatType(type === 'income' ? 'income' : 'expense');
+            setCatParentId(presetParentId || '');
+            setIsAddingCategory(true);
+          }}
+        />
+      )}
+      {isAddingCategory && (
+        <CategoryForm
+          type={catType}
+          setType={setCatType}
+          name={catName} setName={setCatName}
+          icon={catIcon} setIcon={setCatIcon}
+          parentId={catParentId} setParentId={setCatParentId}
+          color={catColor} setColor={setCatColor}
+          categories={categories}
+          cancel={() => { setIsAddingCategory(false); setCatParentId(''); }}
+          handleSubmit={handleAddCategorySubmit}
+          t={t}
+          lang={lang}
+        />
+      )}
+    </AnimatePresence>
   );
 }
 
@@ -4047,21 +4055,35 @@ function getDepositMaturityDate(account: Account, today: string) {
     maturity = addAccountTerm(initialMaturity, cycles * account.depositTermValue, 'days');
   }
 
-  while (maturity <= today) {
-    maturity = addAccountTerm(maturity, account.depositTermValue, account.depositTermUnit);
+  if (maturity <= today) {
+    const nextMaturity = addAccountTerm(maturity, account.depositTermValue, account.depositTermUnit);
+    if (!nextMaturity || nextMaturity <= maturity) return '';
+    maturity = nextMaturity;
   }
   return maturity;
 }
 
 function formatAccountDate(date: string, lang: string) {
   const [year, month, day] = date.split('-').map(Number);
-  if (!year || !month || !day) return date;
+  if (
+    !Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)
+    || year < 1 || month < 1 || month > 12 || day < 1 || day > 31
+  ) return date;
+
+  const parsedDate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    !Number.isFinite(parsedDate.getTime())
+    || parsedDate.getUTCFullYear() !== year
+    || parsedDate.getUTCMonth() !== month - 1
+    || parsedDate.getUTCDate() !== day
+  ) return date;
+
   return new Intl.DateTimeFormat(lang === 'ru' ? 'ru-RU' : 'en-GB', {
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
     timeZone: 'UTC'
-  }).format(new Date(Date.UTC(year, month - 1, day)));
+  }).format(parsedDate);
 }
 
 function getAccountYieldEstimate(account: Account) {
